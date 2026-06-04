@@ -17,6 +17,7 @@ local FALLBACK_ACTIONS = {
     "buildMine",
     "buildWarehouse",
     "buildShrine",
+    "upgradeBuilding",
     "worship",
     "socialize",
     "help",

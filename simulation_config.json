@@ -13,7 +13,7 @@
   },
   "simulation": {
     "initialAgents": 100,
-    "populationCap": 600,
+    "populationCap": 2000,
     "tickStep": 0.18,
     "agentProductivity": 2.0,
     "diseaseEnabled": true,
@@ -23,6 +23,7 @@
     "forest": 1.0,
     "rock": 0.75,
     "iron": 0.65,
+    "gold": 0.35,
     "animals": 0.30
   }
 }

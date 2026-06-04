@@ -1,7 +1,6 @@
 local Behavior = require("src.systems.behavior")
 local Building = require("src.systems.building")
 local Memory = require("src.entities.memory")
-local Sprites = require("src.ui.sprites")
 local World = require("src.world")
 local Resources = require("src.systems.resources")
 
@@ -10,6 +9,53 @@ Agent.__index = Agent
 
 local SWORD_COST = { iron = 6, wood = 4 }
 local ARMOR_COST = { iron = 10 }
+local DISEASES = {
+    cold = {
+        label = "Cold",
+        contagion = 0.46,
+        symptoms = 0.28,
+        mortality = 0.018,
+        minSeverity = 8,
+        maxSeverity = 20,
+        minDuration = 120,
+        maxDuration = 220,
+        pressureWeight = 44
+    },
+    redCough = {
+        label = "Red cough",
+        contagion = 0.72,
+        symptoms = 0.46,
+        mortality = 0.070,
+        minSeverity = 14,
+        maxSeverity = 34,
+        minDuration = 180,
+        maxDuration = 320,
+        pressureWeight = 28
+    },
+    campFever = {
+        label = "Camp fever",
+        contagion = 0.36,
+        symptoms = 0.68,
+        mortality = 0.135,
+        minSeverity = 20,
+        maxSeverity = 44,
+        minDuration = 220,
+        maxDuration = 390,
+        pressureWeight = 18
+    },
+    wastingPox = {
+        label = "Wasting pox",
+        contagion = 0.24,
+        symptoms = 0.86,
+        mortality = 0.245,
+        minSeverity = 28,
+        maxSeverity = 58,
+        minDuration = 300,
+        maxDuration = 520,
+        pressureWeight = 10
+    }
+}
+local DISEASE_ORDER = { "cold", "redCough", "campFever", "wastingPox" }
 local NEED_CLOCK_DEFAULTS = {
     lastAteTick = 55,
     lastDrankTick = 45,
@@ -23,16 +69,41 @@ local TASK_ACTION_MATCH = {
     stockpileFood = { searchFood = true, gather = true, useWarehouse = true, buildFarm = true, buildPaddock = true },
     stockpileWood = { gather = true, useWarehouse = true },
     stockpileStone = { gather = true, useWarehouse = true, buildMine = true },
-    buildHouse = { buildHouse = true, gather = true, useWarehouse = true },
+    buildHouse = { buildHouse = true, upgradeBuilding = true, gather = true, useWarehouse = true },
     buildFarm = { buildFarm = true, gather = true, useWarehouse = true },
     buildPaddock = { buildPaddock = true, gather = true, useWarehouse = true },
     buildMine = { buildMine = true, gather = true, useWarehouse = true },
-    buildShrine = { buildShrine = true, worship = true, gather = true, useWarehouse = true },
+    buildShrine = { buildShrine = true, upgradeBuilding = true, worship = true, gather = true, useWarehouse = true },
     craftGear = { craftGear = true, gather = true, useWarehouse = true, buildMine = true },
     raid = { attack = true, craftGear = true },
     attackBuilding = { attackBuilding = true, craftGear = true },
     explore = { explore = true, buildWarehouse = true, buildHouse = true },
     reproduce = { reproduce = true, buildHouse = true }
+}
+
+local ACTION_ROLES = {
+    searchFood = "forager",
+    searchWater = "forager",
+    gather = "laborer",
+    useWarehouse = "steward",
+    craftGear = "smith",
+    buildHouse = "builder",
+    buildFarm = "farmer",
+    buildPaddock = "herder",
+    buildMine = "miner",
+    buildWarehouse = "builder",
+    buildShrine = "builder",
+    upgradeBuilding = "builder",
+    worship = "priest",
+    socialize = "social",
+    help = "caretaker",
+    formCommunity = "organizer",
+    migrateCommunity = "settler",
+    reproduce = "family",
+    attack = "fighter",
+    attackBuilding = "fighter",
+    explore = "explorer",
+    rest = "settler"
 }
 
 local function clamp(v, lo, hi)
@@ -62,6 +133,10 @@ function Agent.new(id, x, y)
         health = 100,
         injury = 0,
         disease = 0,
+        diseaseKind = nil,
+        diseaseTicks = 0,
+        diseaseDuration = 0,
+        diseaseImmunity = {},
         immunity = math.random(18, 58),
         communityId = nil,
         settleX = nil,
@@ -95,8 +170,12 @@ function Agent.new(id, x, y)
             wood = math.random(0, 8),
             stone = math.random(0, 5),
             iron = 0,
+            gold = 0,
             animals = 0
         },
+        taskExperience = {},
+        roleExperience = {},
+        rolePreference = nil,
         sword = false,
         armor = false,
         boatDurability = 0,
@@ -220,6 +299,123 @@ function Agent:needState(tick)
     }
 end
 
+function Agent.diseaseProfiles()
+    return DISEASES
+end
+
+function Agent:diseaseProfile()
+    return self.diseaseKind and DISEASES[self.diseaseKind] or nil
+end
+
+function Agent:diseaseName()
+    local profile = self:diseaseProfile()
+    return profile and profile.label or nil
+end
+
+function Agent:diseaseSymptomLevel()
+    local profile = self:diseaseProfile()
+    if not profile or (self.disease or 0) <= 0 then
+        return 0
+    end
+    return clamp(((self.disease or 0) / 100) * (profile.symptoms or 0.5) * 1.35, 0, 1)
+end
+
+function Agent:clearDisease()
+    if self.diseaseKind then
+        self.diseaseImmunity = self.diseaseImmunity or {}
+        self.diseaseImmunity[self.diseaseKind] = clamp((self.diseaseImmunity[self.diseaseKind] or 0) + 36, 0, 100)
+    end
+    self.disease = 0
+    self.diseaseKind = nil
+    self.diseaseTicks = 0
+    self.diseaseDuration = 0
+end
+
+local function diseaseResistance(agent, kind)
+    local specific = agent.diseaseImmunity and (agent.diseaseImmunity[kind] or 0) or 0
+    return math.max(0.16, 1 - ((agent.immunity or 30) * 0.0038 + specific * 0.0072))
+end
+
+function Agent:infect(kind, severity, duration)
+    local profile = kind and DISEASES[kind]
+    if not profile or (self.disease or 0) > 0 then
+        return false
+    end
+
+    local resistance = diseaseResistance(self, kind)
+    severity = clamp((severity or profile.minSeverity or 10) * resistance, 0, 100)
+    if severity < 5 then
+        return false
+    end
+
+    self.diseaseKind = kind
+    self.disease = severity
+    self.diseaseTicks = 0
+    self.diseaseDuration = duration or math.random(profile.minDuration or 160, profile.maxDuration or 320)
+    return true
+end
+
+local function choosePressureDisease(diseasePressure)
+    local total = 0
+    local weights = {}
+    local severityBias = clamp((diseasePressure or 0) / 100, 0, 1)
+    for _, kind in ipairs(DISEASE_ORDER) do
+        local profile = DISEASES[kind]
+        local severityWeight = 1 + (profile.mortality or 0) * 4.0 * severityBias
+        local weight = (profile.pressureWeight or 10) * severityWeight
+        weights[#weights + 1] = { kind = kind, weight = weight }
+        total = total + weight
+    end
+
+    local roll = math.random() * total
+    for _, item in ipairs(weights) do
+        roll = roll - item.weight
+        if roll <= 0 then
+            return item.kind
+        end
+    end
+    return DISEASE_ORDER[1]
+end
+
+function Agent:tryPressureInfection(diseasePressure)
+    if (self.disease or 0) > 0 or diseasePressure <= 8 then
+        return false
+    end
+
+    local kind = choosePressureDisease(diseasePressure)
+    local profile = DISEASES[kind]
+    local resistance = diseaseResistance(self, kind)
+    local chance = (diseasePressure - 8) * 0.00011 * (profile.contagion or 0.4) * resistance
+    if math.random() < chance then
+        local severity = math.random(profile.minSeverity or 10, profile.maxSeverity or 28)
+        return self:infect(kind, severity)
+    end
+    return false
+end
+
+function Agent:tryTransmitDiseaseTo(other, sim)
+    if not other or not other.alive or not sim or sim.diseaseEnabled == false then
+        return false
+    end
+    if (self.disease or 0) <= 0 or (other.disease or 0) > 0 then
+        return false
+    end
+
+    local profile = self:diseaseProfile()
+    if not profile then
+        return false
+    end
+
+    local severity = clamp((self.disease or 0) / 100, 0, 1)
+    local resistance = diseaseResistance(other, self.diseaseKind)
+    local chance = (profile.contagion or 0.4) * (0.018 + severity * 0.060) * resistance
+    if math.random() < chance then
+        local passedSeverity = math.max(profile.minSeverity or 8, (profile.minSeverity or 8) + (self.disease or 0) * 0.18)
+        return other:infect(self.diseaseKind, passedSeverity)
+    end
+    return false
+end
+
 function Agent:recordNeed(kind, tick, reward)
     tick = tick or (self.currentSim and self.currentSim.tick) or 0
     reward = reward or 0
@@ -276,6 +472,88 @@ function Agent:rewardTaskCompletion(action, sim)
     self.projectTask = nil
 end
 
+function Agent:roleForAction(action)
+    return ACTION_ROLES[action]
+end
+
+function Agent:experienceFor(action)
+    return self.taskExperience and (self.taskExperience[action] or 0) or 0
+end
+
+function Agent:preferredRole()
+    if self.rolePreference then
+        return self.rolePreference
+    end
+    local bestRole
+    local bestXp = 0
+    for role, xp in pairs(self.roleExperience or {}) do
+        if xp > bestXp then
+            bestRole = role
+            bestXp = xp
+        end
+    end
+    return bestRole
+end
+
+function Agent:recordTaskExperience(action, sim)
+    if not action or action == "idle" then
+        return
+    end
+    self.taskExperience = self.taskExperience or {}
+    self.roleExperience = self.roleExperience or {}
+    local role = self:roleForAction(action)
+    local gain = 1
+    if action == "buildHouse" or action == "buildWarehouse" or action == "buildShrine" or action == "upgradeBuilding" then
+        gain = 1.8
+    elseif action == "attack" or action == "attackBuilding" then
+        gain = 1.5
+    elseif action == "rest" then
+        gain = 0.2
+    end
+
+    self.taskExperience[action] = math.min(999, (self.taskExperience[action] or 0) + gain)
+    if role then
+        self.roleExperience[role] = math.min(999, (self.roleExperience[role] or 0) + gain)
+        local bestRole = self.rolePreference or role
+        local bestXp = self.roleExperience[bestRole] or 0
+        for name, xp in pairs(self.roleExperience) do
+            if xp > bestXp + 4 then
+                bestRole = name
+                bestXp = xp
+            end
+        end
+        self.rolePreference = bestRole
+    end
+
+    self.purpose = clamp((self.purpose or 35) + gain * 0.18, 0, 100)
+    self.satisfaction = clamp((self.satisfaction or 50) + gain * 0.08, 0, 100)
+end
+
+function Agent:roleBiasFor(action)
+    if not action or not self.taskExperience then
+        return 0
+    end
+    local xp = self.taskExperience[action] or 0
+    local role = self:roleForAction(action)
+    local roleXp = role and (self.roleExperience and self.roleExperience[role] or 0) or 0
+    local bias = math.min(18, math.sqrt(xp) * 2.6) + math.min(14, math.sqrt(roleXp) * 0.9)
+    if role and role == self:preferredRole() then
+        bias = bias + 6
+    end
+    return bias
+end
+
+function Agent:applyRoleBias(scores)
+    if not scores then
+        return
+    end
+    for action, score in pairs(scores) do
+        if score and score > 0 then
+            scores[action] = score + self:roleBiasFor(action)
+        end
+    end
+end
+
 function Agent:updateNeeds(world, context)
     local tick = context.tick or 0
     self:ensureNeedClocks(tick)
@@ -287,9 +565,11 @@ function Agent:updateNeeds(world, context)
     self.age = self.age + 0.02
     local productivity = self.currentSim and self.currentSim.agentProductivity or 1
     local diseasePressure = context.diseasePressure or 0
+    local diseaseProfile = self:diseaseProfile()
+    local symptomLevel = self:diseaseSymptomLevel()
     self.hunger = clamp(self.hunger + (0.84 / productivity) - homeStability * 0.12 - self.inventory.food * 0.014, 0, 100)
     self.thirst = clamp(self.thirst + (1.05 / productivity) - homeStability * 0.10, 0, 100)
-    self.energy = clamp(self.energy - (0.76 / productivity) - homeStability * 0.08 - self.injury * 0.015 - (self.disease or 0) * 0.018, 0, 100)
+    self.energy = clamp(self.energy - (0.76 / productivity) - homeStability * 0.08 - self.injury * 0.015 - symptomLevel * 1.15, 0, 100)
     self.socialNeed = clamp(self.socialNeed + 0.7 + needs.social * 0.12 - support * 0.05, 0, 100)
     self.spirituality = clamp(self.spirituality - 0.28 - math.max(0, self.stress - 55) * 0.012, 0, 100)
     self.satisfaction = clamp((self.satisfaction or 50) - 0.045 - needs.tier1 * 0.13 - math.max(0, self.stress - 62) * 0.012 + support * 0.018 + comfort * 0.012, 0, 100)
@@ -297,7 +577,7 @@ function Agent:updateNeeds(world, context)
     self.rewardMemory = clamp((self.rewardMemory or 0) * 0.992, 0, 100)
     self.needTier = needs.tier1 > 0.68 and 1 or (needs.tier2 > 0.58 and 2 or 3)
     local rewardStress = math.max(0, 42 - (self.satisfaction or 50)) * 0.026 + math.max(0, 34 - (self.purpose or 35)) * 0.016
-    self.stress = clamp(self.stress + context.scarcity * 0.32 + context.overcrowding * 0.42 + borderPressure * 0.45 + diseasePressure * 0.18 + rewardStress - comfort * 0.16 - support * 0.18, 0, 100)
+    self.stress = clamp(self.stress + context.scarcity * 0.32 + context.overcrowding * 0.42 + borderPressure * 0.45 + diseasePressure * 0.18 + symptomLevel * 1.8 + rewardStress - comfort * 0.16 - support * 0.18, 0, 100)
 
     local survivalPressure = math.max(0, self.hunger - 82) * 0.18 + math.max(0, self.thirst - 86) * 0.22
     local memoryPressure = self.memory:negativePressure()
@@ -316,12 +596,20 @@ function Agent:updateNeeds(world, context)
         self.health = self.health - 0.35
     end
 
-    if (self.disease or 0) > 0 then
-        self.health = self.health - (self.disease or 0) * 0.018
-        self.disease = clamp((self.disease or 0) - 0.18 - (self.immunity or 30) * 0.002 + diseasePressure * 0.015, 0, 100)
-        self.immunity = clamp((self.immunity or 30) + 0.015, 0, 100)
-    elseif diseasePressure > 0 and math.random() < diseasePressure * 0.00055 * math.max(0.25, 1 - (self.immunity or 30) / 140) then
-        self.disease = math.random(18, 42)
+    if (self.disease or 0) > 0 and diseaseProfile then
+        self.diseaseTicks = (self.diseaseTicks or 0) + 1
+        local mortality = diseaseProfile.mortality or 0.05
+        local progression = clamp((self.diseaseTicks or 0) / math.max(1, self.diseaseDuration or 1), 0, 1)
+        self.health = self.health - (self.disease or 0) * (0.002 + mortality * 0.036)
+        self.disease = clamp((self.disease or 0) - 0.18 - (self.immunity or 30) * 0.0035 - progression * 0.34 + diseasePressure * (diseaseProfile.contagion or 0.4) * 0.0014, 0, 100)
+        self.immunity = clamp((self.immunity or 30) + 0.028 + progression * 0.035, 0, 100)
+        if self.disease <= 1 or (self.diseaseTicks or 0) >= (self.diseaseDuration or 0) then
+            self:clearDisease()
+        end
+    elseif (self.disease or 0) > 0 then
+        self:clearDisease()
+    else
+        self:tryPressureInfection(diseasePressure)
     end
 
     if self.health <= 0 or self.age > 90 + math.random() * 12 then
@@ -567,6 +855,8 @@ function Agent:performGather(world, target)
     if target and target.tile then
         if (target.tile[resource] or 0) > 2 then
             resource = resource
+        elseif (target.tile.gold or 0) > 0 then
+            resource = "gold"
         elseif (target.tile.iron or 0) > 1 then
             resource = "iron"
         elseif (target.tile.wood or 0) > 2 then
@@ -587,7 +877,7 @@ function Agent:performGather(world, target)
             local amount = world:gather(target.x, target.y, resource, 6 * productivity)
             self.inventory[resource] = (self.inventory[resource] or 0) + amount
             self.energy = clamp(self.energy - amount * 0.4, 0, 100)
-            return amount <= 0 or (self.inventory.wood >= 52 and self.inventory.stone >= 34 and (self.inventory.iron or 0) >= 12)
+            return amount <= 0 or (self.inventory.wood >= 52 and self.inventory.stone >= 34 and (self.inventory.iron or 0) >= 12 and (resource ~= "gold" or (self.inventory.gold or 0) >= 4))
         end
     else
         self:wander(world)
@@ -701,6 +991,29 @@ function Agent:performBuild(world, kind, site)
     return false
 end
 
+function Agent:performUpgradeBuilding(building, sim)
+    if not building or building.active == false then
+        return true
+    end
+    if dist(self.x, self.y, building.x, building.y) > 1.6 then
+        self:moveToward(sim.world, building.x, building.y)
+        return false
+    end
+
+    local contributors = sim:nearAgents(self.x, self.y, 4, self.id)
+    if Building.upgrade(self, building, contributors) then
+        self.satisfaction = clamp((self.satisfaction or 50) + 5, 0, 100)
+        self.purpose = clamp((self.purpose or 35) + 4, 0, 100)
+        self.stress = clamp(self.stress - 4, 0, 100)
+        self.energy = clamp(self.energy - 7, 0, 100)
+        if sim.recordEvent then
+            sim:recordEvent("settlement", "Infrastructure upgraded", tostring(building.type) .. " #" .. tostring(building.id) .. " reached level " .. tostring(building.level or 1) .. ".", building.type == "warehouse" and "normal" or "low")
+        end
+        return true
+    end
+    return true
+end
+
 function Agent:performSocialize(other, sim)
     if not other or not other.alive then
         self:wander(sim.world)
@@ -718,6 +1031,8 @@ function Agent:performSocialize(other, sim)
     other:recordNeed("social", sim.tick, 2)
     self.memory:record(other.id, "social", 1, sim.tick)
     other.memory:record(self.id, "social", 1, sim.tick)
+    self:tryTransmitDiseaseTo(other, sim)
+    other:tryTransmitDiseaseTo(self, sim)
     if self.communityId and not other.communityId and self.memory:trust(other.id) > 12 then
         sim:joinCommunity(other, self.communityId)
     elseif other.communityId and not self.communityId and other.memory:trust(self.id) > 12 then
@@ -799,6 +1114,11 @@ function Agent:performAttack(other, sim)
         loser.inventory.iron = loser.inventory.iron - stolenIron
         winner.inventory.iron = (winner.inventory.iron or 0) + stolenIron
     end
+    if loser.inventory.gold and loser.inventory.gold > 0 then
+        local stolenGold = math.min(loser.inventory.gold, 1)
+        loser.inventory.gold = loser.inventory.gold - stolenGold
+        winner.inventory.gold = (winner.inventory.gold or 0) + stolenGold
+    end
 
     self.memory:record(other.id, "harm", 2.0, sim.tick)
     other.memory:record(self.id, "harm", 2.4, sim.tick)
@@ -838,6 +1158,18 @@ function Agent:performAttackBuilding(building, sim)
     self.energy = clamp(self.energy - 10, 0, 100)
     self.stress = clamp(self.stress + 4, 0, 100)
     self.flash = 0.25
+
+    if building.type == "warehouse"
+        and building.health <= (building.maxHealth or 160) * 0.24
+        and sim.captureCommunity
+        and self.communityId
+        and building.communityId
+        and building.communityId ~= self.communityId
+        and sim:captureCommunity(building.communityId, self.communityId, self) then
+        self.aggression = clamp(self.aggression - 18, 0, 100)
+        self.stress = clamp(self.stress + 14, 0, 100)
+        return true
+    end
 
     if building.health <= 0 then
         sim:destroyBuilding(building, self)
@@ -1066,6 +1398,8 @@ function Agent:tick(sim)
         done = self:performBuild(sim.world, "warehouse", target)
     elseif action == "buildShrine" then
         done = self:performBuild(sim.world, "shrine", target)
+    elseif action == "upgradeBuilding" then
+        done = self:performUpgradeBuilding(target, sim)
     elseif action == "worship" then
         done = self:performWorship(target, sim)
     elseif action == "formCommunity" then
@@ -1102,6 +1436,7 @@ function Agent:tick(sim)
 
     if done or self.planTicks <= 0 then
         if done then
+            self:recordTaskExperience(action, sim)
             self:rewardTaskCompletion(action, sim)
         end
         self:finishPlan()
@@ -1121,55 +1456,6 @@ function Agent:tick(sim)
     self.aggression = clamp(self.aggression, 0, 100)
     self.fertility = clamp(self.fertility + 0.12, 0, 100)
     self.currentSim = nil
-end
-
-function Agent:draw()
-    local size = World.TILE_SIZE
-    local px = (self.x - 1) * size
-    local py = (self.y - 1) * size
-    local communityColor = self.currentDrawCommunityColor
-
-    if self.flash > 0 then
-        communityColor = { 1, 1, 1 }
-    end
-
-    local actionIcon = self.action
-    if self.aggression > 70 then
-        actionIcon = "attack"
-    elseif self.thirst > 72 then
-        actionIcon = "searchWater"
-    elseif self.hunger > 72 then
-        actionIcon = "searchFood"
-    elseif self.stress > 76 then
-        actionIcon = "stress"
-    end
-
-    if not Sprites.drawAgent(actionIcon, px, py, communityColor, (self.boatDurability or 0) > 0) then
-        love.graphics.setColor(communityColor or { 0.88, 0.88, 0.78 })
-        love.graphics.rectangle("fill", px + 8, py + 8, 16, 16)
-        love.graphics.setColor(0, 0, 0, 0.65)
-        love.graphics.rectangle("line", px + 8, py + 8, 16, 16)
-    end
-
-    if self.armor then
-        love.graphics.setColor(0.68, 0.72, 0.76, 0.9)
-        love.graphics.rectangle("line", px + 9, py + 12, 14, 11)
-    end
-    if self.sword then
-        love.graphics.setColor(0.9, 0.88, 0.72, 0.95)
-        love.graphics.line(px + 23, py + 9, px + 29, py + 3)
-        love.graphics.line(px + 22, py + 10, px + 25, py + 13)
-    end
-
-    if self.currentDrawSelected then
-        love.graphics.setLineWidth(3)
-        love.graphics.setColor(1.0, 0.95, 0.25, 0.95)
-        love.graphics.rectangle("line", px + 3, py + 3, size - 6, size - 6)
-        love.graphics.setLineWidth(1)
-    end
-
-    love.graphics.setColor(0.1, 0.9, 0.25)
-    love.graphics.rectangle("fill", px + 6, py + 27, 20 * (self.health / 100), 3)
 end
 
 return Agent

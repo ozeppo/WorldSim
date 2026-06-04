@@ -25,6 +25,7 @@ local defaults = {
         forest = 1.0,
         rock = 0.75,
         iron = 0.65,
+        gold = 0.35,
         animals = 0.55
     }
 }

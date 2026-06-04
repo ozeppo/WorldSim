@@ -10,9 +10,28 @@ local Simulation = {}
 Simulation.__index = Simulation
 
 local CELL = 6
-local MIN_ZOOM = 0.18
 local PROJECT_DURATION = 200
 local PROJECT_CHECK_INTERVAL = 6
+local SECESSION_PROSPERITY = 68
+local SECESSION_REQUIRED_TICKS = 420
+local SECESSION_COOLDOWN = 360
+local SECESSION_GLOBAL_COOLDOWN = 180
+local CHRONICLE_LIMIT = 96
+local WAR_DECLARATION_RELATION = -58
+local WAR_PEACE_RELATION = -12
+local WAR_MIN_DURATION = 260
+local WAR_COOLDOWN = 420
+
+local function nowSeconds()
+    if love and love.timer and love.timer.getTime then
+        return love.timer.getTime()
+    end
+    return os.clock()
+end
+
+local function clamp(v, lo, hi)
+    return math.max(lo, math.min(hi, v))
+end
 
 local function cellKey(x, y)
     return math.floor((x - 1) / CELL) .. ":" .. math.floor((y - 1) / CELL)
@@ -37,6 +56,10 @@ function Simulation.new(config)
         nations = {},
         nextNationId = 1,
         nextNationFoundingTick = 160,
+        nextSecessionTick = 260,
+        chronicle = {},
+        nextChronicleId = 1,
+        saveCount = 0,
         claims = {},
         claimEdges = {},
         borderPairs = {},
@@ -45,14 +68,6 @@ function Simulation.new(config)
         nextTradeRouteId = 1,
         selectedCommunityId = nil,
         selectedAgentId = nil,
-        camera = {
-            x = 0,
-            y = 0,
-            zoom = 0.55,
-            dragging = false,
-            lastX = 0,
-            lastY = 0
-        },
         stats = {
             births = 0,
             deaths = 0,
@@ -60,6 +75,14 @@ function Simulation.new(config)
             migrations = 0,
             claims = 0,
             actions = {}
+        },
+        realtime = {
+            workMs = 0,
+            lastStepMs = 0,
+            avgStepMs = 0,
+            backlogTicks = 0,
+            partialStep = false,
+            completedSteps = 0
         }
     }, Simulation)
 
@@ -95,103 +118,318 @@ function Simulation.new(config)
     self.world:rebuildInfluenceCaches()
     self:updateDiplomacy()
     self:updateCommunityProjects(true)
-    self:centerCamera()
+    self:recordEvent("world", "World begins", "First people entered the map.", "low")
     return self
 end
 
-function Simulation:centerCamera()
-    local ww, wh = love.graphics.getDimensions()
-    local panelH = 146
-    local mapW = self.world.width * World.TILE_SIZE
-    local mapH = self.world.height * World.TILE_SIZE
-    self.camera.zoom = math.min(0.9, math.max(MIN_ZOOM, math.min(ww / mapW, (wh - panelH) / mapH)))
-    self.camera.x = math.max(0, (mapW - ww / self.camera.zoom) * 0.5)
-    self.camera.y = math.max(0, (mapH - (wh - panelH) / self.camera.zoom) * 0.5)
-end
-
-function Simulation:clampCamera()
-    local ww, wh = love.graphics.getDimensions()
-    local panelH = 146
-    local mapW = self.world.width * World.TILE_SIZE
-    local mapH = self.world.height * World.TILE_SIZE
-    local viewW = ww / self.camera.zoom
-    local viewH = (wh - panelH) / self.camera.zoom
-    self.camera.x = math.max(0, math.min(math.max(0, mapW - viewW), self.camera.x))
-    self.camera.y = math.max(0, math.min(math.max(0, mapH - viewH), self.camera.y))
-end
-
-function Simulation:updateCamera(dt)
-    local speed = 520 / self.camera.zoom
-    if love.keyboard.isDown("left") or love.keyboard.isDown("a") then
-        self.camera.x = self.camera.x - speed * dt
-    end
-    if love.keyboard.isDown("right") or love.keyboard.isDown("d") then
-        self.camera.x = self.camera.x + speed * dt
-    end
-    if love.keyboard.isDown("up") or love.keyboard.isDown("w") then
-        self.camera.y = self.camera.y - speed * dt
-    end
-    if love.keyboard.isDown("down") or love.keyboard.isDown("s") then
-        self.camera.y = self.camera.y + speed * dt
-    end
-    self:clampCamera()
-end
-
-function Simulation:zoomAt(amount, sx, sy)
-    local oldZoom = self.camera.zoom
-    local newZoom = math.max(MIN_ZOOM, math.min(2.8, oldZoom * (amount > 0 and 1.18 or 1 / 1.18)))
-    if newZoom == oldZoom then
-        return
-    end
-
-    local wx = self.camera.x + sx / oldZoom
-    local wy = self.camera.y + sy / oldZoom
-    self.camera.zoom = newZoom
-    self.camera.x = wx - sx / newZoom
-    self.camera.y = wy - sy / newZoom
-    self:clampCamera()
-end
-
-function Simulation:mousepressed(x, y, button)
-    if button == 1 then
-        self:selectCommunityAtScreen(x, y)
-    elseif button == 2 or button == 3 then
-        if not self:selectAgentAtScreen(x, y) then
-            self.camera.dragging = true
-            self.camera.lastX = x
-            self.camera.lastY = y
+local function countActiveCommunities(communities)
+    local count = 0
+    for _, community in pairs(communities or {}) do
+        if (community.members or 0) > 0 then
+            count = count + 1
         end
     end
+    return count
 end
 
-function Simulation:mousereleased(_, _, button)
-    if button == 2 or button == 3 then
-        self.camera.dragging = false
+local function countActiveNations(nations)
+    local count = 0
+    for _, nation in pairs(nations or {}) do
+        if (nation.members or 0) > 0 then
+            count = count + 1
+        end
     end
+    return count
 end
 
-function Simulation:mousemoved(x, y, dx, dy)
-    if self.camera.dragging then
-        self.camera.x = self.camera.x - dx / self.camera.zoom
-        self.camera.y = self.camera.y - dy / self.camera.zoom
-        self:clampCamera()
+local function countActiveRoutes(routes)
+    local count = 0
+    for _ in pairs(routes or {}) do
+        count = count + 1
     end
+    return count
 end
 
-function Simulation:screenToTile(x, y)
-    local worldX = self.camera.x + x / self.camera.zoom
-    local worldY = self.camera.y + y / self.camera.zoom
-    return math.floor(worldX / World.TILE_SIZE) + 1, math.floor(worldY / World.TILE_SIZE) + 1
-end
-
-function Simulation:selectCommunityAtScreen(x, y)
-    local _, wh = love.graphics.getDimensions()
-    if y > wh - 146 then
-        return
+function Simulation:chronicleStats()
+    local prosperity = 0
+    local prosperityCount = 0
+    local infected = 0
+    for _, agent in ipairs(self.agents or {}) do
+        if agent.alive ~= false then
+            prosperity = prosperity + (agent.prosperity or agent.personalProsperity or 0)
+            prosperityCount = prosperityCount + 1
+            if (agent.disease or 0) > 0 then
+                infected = infected + 1
+            end
+        end
     end
-    local tx, ty = self:screenToTile(x, y)
-    local claim = self.claims[self:claimKey(tx, ty)]
-    self.selectedCommunityId = claim and claim.communityId or nil
+    return {
+        population = #self.agents,
+        settlements = countActiveCommunities(self.communities),
+        nations = countActiveNations(self.nations),
+        births = self.stats.births or 0,
+        deaths = self.stats.deaths or 0,
+        avgProsperity = prosperityCount > 0 and prosperity / prosperityCount or 0,
+        infected = infected,
+        routes = countActiveRoutes(self.tradeRoutes)
+    }
+end
+
+function Simulation:recordEvent(kind, title, detail, importance)
+    self.chronicle = self.chronicle or {}
+    local event = {
+        id = self.nextChronicleId or (#self.chronicle + 1),
+        tick = self.tick or 0,
+        kind = kind or "world",
+        title = title or "Event",
+        detail = detail or "",
+        importance = importance or "normal",
+        stats = self:chronicleStats()
+    }
+    self.nextChronicleId = event.id + 1
+    self.chronicle[#self.chronicle + 1] = event
+    while #self.chronicle > CHRONICLE_LIMIT do
+        table.remove(self.chronicle, 1)
+    end
+    return event
+end
+
+local function jsonEscape(value)
+    return tostring(value):gsub("\\", "\\\\"):gsub('"', '\\"'):gsub("\n", "\\n"):gsub("\r", "\\r"):gsub("\t", "\\t")
+end
+
+local function isArray(tbl)
+    if type(tbl) ~= "table" then
+        return false
+    end
+    local max = 0
+    local count = 0
+    for key in pairs(tbl) do
+        if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then
+            return false
+        end
+        max = math.max(max, key)
+        count = count + 1
+    end
+    return max == count
+end
+
+local function encodeJson(value)
+    local kind = type(value)
+    if kind == "nil" then
+        return "null"
+    elseif kind == "number" then
+        if value ~= value or value == math.huge or value == -math.huge then
+            return "0"
+        end
+        return tostring(value)
+    elseif kind == "boolean" then
+        return value and "true" or "false"
+    elseif kind == "string" then
+        return '"' .. jsonEscape(value) .. '"'
+    elseif kind ~= "table" then
+        return "null"
+    end
+
+    local parts = {}
+    if isArray(value) then
+        for i = 1, #value do
+            parts[#parts + 1] = encodeJson(value[i])
+        end
+        return "[" .. table.concat(parts, ",") .. "]"
+    end
+
+    local keys = {}
+    for key in pairs(value) do
+        keys[#keys + 1] = key
+    end
+    table.sort(keys, function(a, b)
+        return tostring(a) < tostring(b)
+    end)
+    for _, key in ipairs(keys) do
+        parts[#parts + 1] = encodeJson(tostring(key)) .. ":" .. encodeJson(value[key])
+    end
+    return "{" .. table.concat(parts, ",") .. "}"
+end
+
+local function resourceCopy(store)
+    return {
+        food = store and store.food or 0,
+        wood = store and store.wood or 0,
+        stone = store and store.stone or 0,
+        iron = store and store.iron or 0,
+        gold = store and store.gold or 0,
+        animals = store and store.animals or 0
+    }
+end
+
+function Simulation:exportState()
+    self.world:recount()
+    Community.recount(self)
+    Nation.recount(self)
+
+    local agents = {}
+    for _, agent in ipairs(self.agents or {}) do
+        agents[#agents + 1] = {
+            id = agent.id,
+            x = agent.x,
+            y = agent.y,
+            age = agent.age,
+            health = agent.health,
+            hunger = agent.hunger,
+            thirst = agent.thirst,
+            energy = agent.energy,
+            stress = agent.stress,
+            prosperity = agent.prosperity or agent.personalProsperity or 0,
+            action = agent.action,
+            communityId = agent.communityId,
+            homeId = agent.homeId,
+            disease = agent.disease or 0,
+            diseaseKind = agent.diseaseKind,
+            inventory = resourceCopy(agent.inventory),
+            rolePreference = agent.rolePreference,
+            taskExperience = agent.taskExperience or {},
+            roleExperience = agent.roleExperience or {},
+            sword = agent.sword and true or false,
+            armor = agent.armor and true or false
+        }
+    end
+
+    local communities = {}
+    for _, community in pairs(self.communities or {}) do
+        communities[#communities + 1] = {
+            id = community.id,
+            name = community.name,
+            nationId = community.nationId,
+            x = community.x,
+            y = community.y,
+            members = community.members or 0,
+            avgProsperity = community.avgProsperity or 0,
+            avgSpirituality = community.avgSpirituality or 0,
+            cohesion = community.cohesion or 0,
+            diseasePressure = community.diseasePressure or 0,
+            infected = community.infected or 0,
+            houses = community.houses or 0,
+            farms = community.farms or 0,
+            paddocks = community.paddocks or 0,
+            mines = community.mines or 0,
+            warehouses = community.warehouses or 0,
+            shrines = community.shrines or 0,
+            ports = community.ports or 0,
+            store = resourceCopy(community.store),
+            claims = community.claimCount or 0
+        }
+    end
+
+    local nations = {}
+    for _, nation in pairs(self.nations or {}) do
+        nations[#nations + 1] = {
+            id = nation.id,
+            name = nation.name,
+            capitalCommunityId = nation.capitalCommunityId,
+            members = nation.members or 0,
+            settlements = #(nation.settlements or {}),
+            avgProsperity = nation.avgProsperity or 0,
+            dominance = nation.dominance or 0,
+            store = resourceCopy(nation.store)
+        }
+    end
+
+    local buildings = {}
+    for _, building in ipairs(self.world.buildings or {}) do
+        if building.active ~= false then
+            buildings[#buildings + 1] = {
+                id = building.id,
+                type = building.type,
+                x = building.x,
+                y = building.y,
+                width = building.width or 1,
+                height = building.height or 1,
+                communityId = building.communityId,
+                health = building.health,
+                maxHealth = building.maxHealth,
+                level = building.level or 1
+            }
+        end
+    end
+
+    local routes = {}
+    for _, route in pairs(self.tradeRoutes or {}) do
+        routes[#routes + 1] = {
+            id = route.id,
+            a = route.a,
+            b = route.b,
+            kind = route.kind,
+            length = route.length,
+            createdTick = route.createdTick
+        }
+    end
+
+    local tiles = {}
+    for y = 1, self.world.height do
+        local row = {}
+        for x = 1, self.world.width do
+            local tile = self.world.tiles[y][x]
+            row[#row + 1] = {
+                t = tile.type,
+                f = tile.food or 0,
+                w = tile.wood or 0,
+                s = tile.stone or 0,
+                i = tile.iron or 0,
+                g = tile.gold or 0,
+                a = tile.animals or 0,
+                b = tile.building and tile.building.id or nil
+            }
+        end
+        tiles[#tiles + 1] = row
+    end
+
+    return {
+        version = 1,
+        savedAt = os.date and os.date("!%Y-%m-%dT%H:%M:%SZ") or nil,
+        tick = self.tick or 0,
+        stats = self:chronicleStats(),
+        counters = self.stats,
+        world = {
+            width = self.world.width,
+            height = self.world.height,
+            seed = self.world.seed,
+            totals = self.world.totals or {},
+            tiles = tiles
+        },
+        agents = agents,
+        communities = communities,
+        nations = nations,
+        buildings = buildings,
+        tradeRoutes = routes,
+        chronicle = self.chronicle or {}
+    }
+end
+
+function Simulation:saveToFile(path)
+    self.saveCount = (self.saveCount or 0) + 1
+    path = path or string.format("saves/worldsim_tick_%06d_%02d.json", self.tick or 0, self.saveCount)
+    local data = encodeJson(self:exportState())
+    local ok, err
+    if love and love.filesystem and love.filesystem.write then
+        if love.filesystem.createDirectory then
+            love.filesystem.createDirectory("saves")
+        end
+        ok, err = love.filesystem.write(path, data)
+    else
+        local file
+        file, err = io.open(path, "w")
+        if file then
+            file:write(data)
+            file:close()
+            ok = true
+        end
+    end
+    if ok then
+        self:recordEvent("world", "Simulation saved", path, "normal")
+        return true, path
+    end
+    return false, err or "save failed"
 end
 
 function Simulation:agentById(id)
@@ -206,37 +444,15 @@ function Simulation:agentById(id)
     return nil
 end
 
-function Simulation:selectAgentAtScreen(x, y)
-    local _, wh = love.graphics.getDimensions()
-    if y > wh - 146 then
-        return false
-    end
-
-    local tx, ty = self:screenToTile(x, y)
-    local best
-    local bestD = 2.25
-    for _, agent in ipairs(self:nearAgents(tx, ty, 2, nil)) do
-        if agent.alive then
-            local dx = agent.x - tx
-            local dy = agent.y - ty
-            local d = dx * dx + dy * dy
-            if d < bestD then
-                best = agent
-                bestD = d
-            end
-        end
-    end
-
-    self.selectedAgentId = best and best.id or nil
-    return best ~= nil
-end
-
 function Simulation:addAgent(x, y, initial)
     local agent = Agent.new(self.nextId, x, y)
     self.nextId = self.nextId + 1
     self.agents[#self.agents + 1] = agent
     if not initial then
         self.stats.births = self.stats.births + 1
+        if self.stats.births <= 5 or self.stats.births % 20 == 0 then
+            self:recordEvent("people", "Births reach " .. tostring(self.stats.births), "Population is now " .. tostring(#self.agents) .. ".", "low")
+        end
     end
     return agent
 end
@@ -301,6 +517,42 @@ function Simulation:nearestBuilding(x, y, kind, communityId)
     return best
 end
 
+function Simulation:nearestUpgradeableBuilding(agent, community)
+    if not agent or not community then
+        return nil
+    end
+    local best
+    local bestScore = math.huge
+    for _, building in ipairs(self.world.buildings or {}) do
+        if building.active ~= false and building.communityId == community.id and Building.upgradeCost(building) then
+            local dx = building.x - agent.x
+            local dy = building.y - agent.y
+            local d = dx * dx + dy * dy
+            local level = building.level or 1
+            local priority = 0
+            if building.type == "warehouse" then
+                priority = priority - 34
+            elseif building.type == "house" then
+                priority = priority - math.max(0, (community.members or 0) - (community.houses or 0) * 2) * 4
+            elseif building.type == "farm" or building.type == "paddock" then
+                priority = priority - 10
+            elseif building.type == "mine" then
+                priority = priority - 14
+            end
+            priority = priority + level * 18
+            if (building.health or building.maxHealth or 1) < (building.maxHealth or 1) then
+                priority = priority - 22
+            end
+            local score = d + priority
+            if score < bestScore then
+                best = building
+                bestScore = score
+            end
+        end
+    end
+    return best
+end
+
 function Simulation:canAccessWarehouse(agent)
     if not agent or not agent.communityId then
         return false
@@ -335,7 +587,7 @@ function Simulation:depositCommunityResources(agent)
     end
 
     local moved = 0
-    for _, resource in ipairs({ "food", "wood", "stone", "iron", "animals" }) do
+    for _, resource in ipairs({ "food", "wood", "stone", "iron", "gold", "animals" }) do
         local amount = agent.inventory[resource] or 0
         if amount > 0 then
             community.store[resource] = (community.store[resource] or 0) + amount
@@ -422,11 +674,13 @@ function Simulation:decayAbandonedHomes()
                         tile.wood = 0
                         tile.stone = 0
                         tile.iron = 0
+                        tile.gold = 0
                         tile.animals = 0
                         tile.maxFood = 1
                         tile.maxWood = 0
                         tile.maxStone = 0
                         tile.maxIron = 0
+                        tile.maxGold = 0
                         tile.maxAnimals = 0
                         tile.building = nil
                     end
@@ -457,11 +711,13 @@ function Simulation:destroyBuilding(building, attacker)
                 tile.wood = 0
                 tile.stone = building.type == "warehouse" and 2 or 0
                 tile.iron = building.type == "warehouse" and 1 or 0
+                tile.gold = 0
                 tile.animals = building.type == "paddock" and 1 or 0
                 tile.maxFood = 1
                 tile.maxWood = 0
                 tile.maxStone = building.type == "mine" and 4 or 0
                 tile.maxIron = 0
+                tile.maxGold = 0
                 tile.maxAnimals = 0
                 tile.mineResource = nil
                 tile.mineReserve = nil
@@ -485,6 +741,14 @@ function Simulation:destroyBuilding(building, attacker)
     if attacker and attacker.communityId and oldCommunityId and attacker.communityId ~= oldCommunityId then
         self:adjustRelation(attacker.communityId, oldCommunityId, building.type == "farm" and -10 or -18)
     end
+
+    local owner = oldCommunityId and self.communities[oldCommunityId]
+    local attackerCommunity = attacker and attacker.communityId and self.communities[attacker.communityId]
+    local detail = owner and (owner.name .. " lost " .. tostring(building.type) .. " #" .. tostring(building.id)) or ("A " .. tostring(building.type) .. " was destroyed.")
+    if attackerCommunity then
+        detail = detail .. " Attacker: " .. attackerCommunity.name .. "."
+    end
+    self:recordEvent("conflict", "Structure destroyed", detail, building.type == "warehouse" and "high" or "normal")
 
     self:rebuildBuildingLists()
     self:rebuildClaimsFromBuildings()
@@ -532,6 +796,8 @@ function Simulation:cleanupEmptyCommunities()
     end
 
     for _, id in ipairs(empty) do
+        local oldName = self.communities[id] and self.communities[id].name or ("Settlement " .. tostring(id))
+        self:recordEvent("settlement", "Settlement collapsed", oldName .. " no longer has living members.", "high")
         self.communities[id] = nil
         for _, community in pairs(self.communities) do
             if community.relations then
@@ -546,6 +812,9 @@ function Simulation:cleanupEmptyCommunities()
     self.world:markIndexDirty()
     self.world:recount()
     Nation.recount(self)
+    if self.cleanupTradeRoutes then
+        self:cleanupTradeRoutes()
+    end
     return true
 end
 
@@ -561,6 +830,102 @@ local function settlementFoundingScore(community)
         + (community.mines or 0) * 5
         + food * 0.22
         + material * 0.18
+end
+
+local function canTrackSecession(sim, community, nation)
+    if not community or not nation or not community.nationId then
+        return false
+    end
+    if nation.capitalCommunityId == community.id then
+        return false
+    end
+    if not community.hasWarehouse or (community.members or 0) < 12 then
+        return false
+    end
+    if #(nation.settlements or {}) < 2 then
+        return false
+    end
+    if (community.secessionCooldown or 0) > sim.tick then
+        return false
+    end
+    return true
+end
+
+function Simulation:updateSecessionPressure()
+    Nation.recount(self)
+
+    local candidate
+    local candidateScore = -math.huge
+    for _, community in pairs(self.communities) do
+        local nation = community.nationId and self.nations[community.nationId]
+        if canTrackSecession(self, community, nation) then
+            local prosperous = (community.avgProsperity or 0) >= SECESSION_PROSPERITY
+                and (community.cohesion or 0) >= 58
+            if prosperous then
+                community.highProsperityTicks = math.min(
+                    SECESSION_REQUIRED_TICKS + 80,
+                    (community.highProsperityTicks or 0) + 4
+                )
+            else
+                community.highProsperityTicks = math.max(0, (community.highProsperityTicks or 0) - 12)
+            end
+
+            if (community.highProsperityTicks or 0) >= SECESSION_REQUIRED_TICKS then
+                local score = settlementFoundingScore(community)
+                    + (community.highProsperityTicks or 0) * 0.08
+                    + (community.cohesion or 0) * 0.55
+                if score > candidateScore then
+                    candidate = community
+                    candidateScore = score
+                end
+            end
+        else
+            community.highProsperityTicks = math.max(0, (community.highProsperityTicks or 0) - 16)
+        end
+    end
+
+    if not candidate or self.tick < (self.nextSecessionTick or 0) then
+        return false
+    end
+
+    local oldNation = candidate.nationId and self.nations[candidate.nationId]
+    if not oldNation or oldNation.capitalCommunityId == candidate.id or #(oldNation.settlements or {}) < 2 then
+        return false
+    end
+
+    local oldNationId = oldNation.id
+    local newNationId = Nation.create(self, candidate)
+    local newNation = self.nations[newNationId]
+    candidate.parentNationCandidate = nil
+    candidate.highProsperityTicks = 0
+    candidate.secessionCooldown = self.tick + SECESSION_COOLDOWN
+    self.nextSecessionTick = self.tick + SECESSION_GLOBAL_COOLDOWN
+
+    if newNation then
+        newNation.relations[oldNationId] = -24
+        self:fortifyCapital(candidate, newNation)
+    end
+    if oldNation and self.nations[oldNationId] then
+        oldNation.relations[newNationId] = -30
+        oldNation.project.timer = 0
+    end
+    for _, otherId in ipairs(oldNation.settlements or {}) do
+        local other = self.communities[otherId]
+        if other and other.id ~= candidate.id then
+            candidate.relations[other.id] = math.min(candidate.relations[other.id] or 0, -12)
+            other.relations[candidate.id] = math.min(other.relations[candidate.id] or 0, -16)
+        end
+    end
+
+    Nation.recount(self)
+    self:refreshNationCapitals()
+    self:recordEvent(
+        "nation",
+        candidate.name .. " declares independence",
+        candidate.name .. " broke away and founded " .. (newNation and newNation.name or "a new nation") .. ".",
+        "high"
+    )
+    return true
 end
 
 function Simulation:updateNationMembership()
@@ -595,6 +960,7 @@ function Simulation:updateNationMembership()
                 community.nationId = bestNation.id
                 community.parentNationCandidate = nil
                 bestNation.project.timer = math.min(bestNation.project.timer or 0, 12)
+                self:recordEvent("nation", community.name .. " joins " .. bestNation.name, "A settlement accepted national rule.", "normal")
                 changed = true
             end
         end
@@ -602,6 +968,14 @@ function Simulation:updateNationMembership()
 
     if changed then
         Nation.recount(self)
+        self:refreshNationCapitals()
+    end
+
+    if self.lastSecessionPressureTick ~= self.tick then
+        self.lastSecessionPressureTick = self.tick
+        if self:updateSecessionPressure() then
+            return
+        end
     end
 
     if self.tick < (self.nextNationFoundingTick or 0) then
@@ -621,9 +995,13 @@ function Simulation:updateNationMembership()
     end
 
     if founder then
-        Nation.create(self, founder)
+        local nationId = Nation.create(self, founder)
+        local nation = self.nations[nationId]
         self.nextNationFoundingTick = self.tick + 220
+        self:fortifyCapital(founder, nation)
         Nation.recount(self)
+        self:refreshNationCapitals()
+        self:recordEvent("nation", (nation and nation.name or "New nation") .. " founded", founder.name .. " became its capital.", "high")
     end
 end
 
@@ -751,6 +1129,12 @@ function Simulation:foundCommunityFromWarehouse(agent, building, contributors, p
 
     Community.recount(self)
     Nation.recount(self)
+    self:recordEvent(
+        "settlement",
+        "New settlement: " .. community.name,
+        "A warehouse became the center of a new settlement with " .. tostring(community.members or 0) .. " members.",
+        "high"
+    )
     return communityId
 end
 
@@ -889,7 +1273,9 @@ function Simulation:claimKey(x, y)
 end
 
 local function claimRadiusFor(building)
-    if building.type == "warehouse" or building.type == "shrine" then
+    if building.isCastle then
+        return 7
+    elseif building.type == "warehouse" or building.type == "shrine" then
         return 5
     elseif building.type == "port" then
         return 4
@@ -1025,8 +1411,20 @@ function Simulation:onBuildingBuilt(building)
     Community.recount(self)
     Nation.recount(self)
     local community = building.communityId and self.communities[building.communityId]
+    local nation = community and community.nationId and self.nations[community.nationId]
+    if building.type == "warehouse" and nation and nation.capitalCommunityId == community.id then
+        self:fortifyCapital(community, nation)
+    end
     if community and community.project then
         community.project.timer = 0
+    end
+    if building.type == "warehouse" or building.type == "shrine" or building.type == "port" then
+        self:recordEvent(
+            "building",
+            tostring(building.type):sub(1, 1):upper() .. tostring(building.type):sub(2) .. " built",
+            (community and community.name or "A settlement") .. " finished " .. tostring(building.type) .. " #" .. tostring(building.id) .. ".",
+            building.type == "warehouse" and "high" or "normal"
+        )
     end
 end
 
@@ -1072,6 +1470,300 @@ function Simulation:adjustRelation(a, b, amount)
     end
 end
 
+local function borderPressureBetweenNations(sim, leftNationId, rightNationId)
+    local pressure = 0
+    for key, border in pairs(sim.borderPairs or {}) do
+        local left, right = key:match("^(%d+):(%d+)$")
+        left = tonumber(left)
+        right = tonumber(right)
+        local a = left and sim.communities[left]
+        local b = right and sim.communities[right]
+        if a and b
+            and ((a.nationId == leftNationId and b.nationId == rightNationId)
+                or (a.nationId == rightNationId and b.nationId == leftNationId)) then
+            pressure = pressure + border
+        end
+    end
+    return pressure
+end
+
+local function relationState(relation, atWar, allied)
+    if atWar then
+        return "war"
+    elseif allied then
+        return "allied"
+    elseif relation >= 35 then
+        return "friendly"
+    elseif relation <= -35 then
+        return "hostile"
+    elseif relation <= -12 then
+        return "tense"
+    end
+    return "neutral"
+end
+
+function Simulation:nationRelation(a, b)
+    if not a or not b or a == b then
+        return 100
+    end
+    local nation = self.nations[a]
+    if not nation then
+        return 0
+    end
+    nation.relations[b] = nation.relations[b] or 0
+    return nation.relations[b]
+end
+
+function Simulation:setNationRelation(a, b, value)
+    local na = self.nations[a]
+    local nb = self.nations[b]
+    if not na or not nb or a == b then
+        return
+    end
+    value = clamp(value or 0, -100, 100)
+    na.relations[b] = value
+    nb.relations[a] = value
+end
+
+function Simulation:adjustNationRelation(a, b, amount)
+    local value = self:nationRelation(a, b) + (amount or 0)
+    self:setNationRelation(a, b, value)
+end
+
+local function chooseWarTargetCommunity(sim, attackerNation, defenderNation)
+    local best
+    local bestScore = -math.huge
+    if not attackerNation or not defenderNation then
+        return nil
+    end
+
+    for _, communityId in ipairs(defenderNation.settlements or {}) do
+        local community = sim.communities[communityId]
+        if community and (community.members or 0) > 0 then
+            local nearestD = math.huge
+            local border = 0
+            for _, ownId in ipairs(attackerNation.settlements or {}) do
+                local own = sim.communities[ownId]
+                if own then
+                    local dx = own.x - community.x
+                    local dy = own.y - community.y
+                    nearestD = math.min(nearestD, math.sqrt(dx * dx + dy * dy))
+                    border = math.max(border, sim:borderConflict(own.id, community.id))
+                end
+            end
+
+            local center = sim:nearestBuilding(community.x, community.y, "warehouse", community.id)
+            local fortPenalty = center and ((center.health or center.maxHealth or 120) / math.max(1, center.maxHealth or 120)) * 12 or 0
+            local capitalBonus = defenderNation.capitalCommunityId == community.id and 30 or 0
+            local valueBonus = (community.warehouses or 0) * 12 + (community.mines or 0) * 6 + (community.store and (community.store.gold or 0) * 1.8 or 0)
+            local weakness = math.max(0, 34 - (community.members or 0)) * 0.45 + math.max(0, 0.45 - (community.avgArmament or 0)) * 18
+            local score = valueBonus + capitalBonus + weakness + border * 1.2 - (nearestD < math.huge and nearestD * 0.22 or 0) - fortPenalty
+            if score > bestScore then
+                best = community
+                bestScore = score
+            end
+        end
+    end
+    return best
+end
+
+function Simulation:fortifyCapital(community, nation)
+    if not community then
+        return nil
+    end
+    nation = nation or (community.nationId and self.nations[community.nationId])
+    local castle = self:nearestBuilding(community.x, community.y, "warehouse", community.id)
+    if not castle then
+        return nil
+    end
+
+    local wasCastle = castle.isCastle == true
+    castle.isCastle = true
+    castle.castleNationId = nation and nation.id or community.nationId
+    castle.capitalCommunityId = community.id
+    castle.maxHealth = math.max(castle.maxHealth or 160, 290)
+    castle.health = math.max(castle.health or castle.maxHealth, castle.maxHealth)
+    castle.level = math.max(castle.level or 1, 2)
+    if nation then
+        nation.capitalCommunityId = community.id
+    end
+    if not wasCastle then
+        self:recordEvent(
+            "building",
+            "Castle established",
+            community.name .. " became the capital stronghold" .. (nation and (" of " .. nation.name) or "") .. ".",
+            "high"
+        )
+    end
+    return castle
+end
+
+function Simulation:refreshNationCapitals()
+    for _, building in ipairs(self.world.buildings or {}) do
+        if building.type == "warehouse" and building.isCastle then
+            local community = building.communityId and self.communities[building.communityId]
+            local nation = community and community.nationId and self.nations[community.nationId]
+            if not nation or nation.capitalCommunityId ~= community.id then
+                building.isCastle = false
+                building.castleNationId = nil
+                building.capitalCommunityId = nil
+            end
+        end
+    end
+
+    for _, nation in pairs(self.nations or {}) do
+        local capital = nation.capitalCommunityId and self.communities[nation.capitalCommunityId]
+        if not capital or capital.nationId ~= nation.id or (capital.members or 0) <= 0 then
+            local best
+            local bestScore = -math.huge
+            for _, communityId in ipairs(nation.settlements or {}) do
+                local community = self.communities[communityId]
+                if community and (community.members or 0) > 0 then
+                    local score = (community.members or 0) * 2
+                        + (community.warehouses or 0) * 16
+                        + (community.houses or 0) * 3
+                        + (community.avgProsperity or 0)
+                    if score > bestScore then
+                        best = community
+                        bestScore = score
+                    end
+                end
+            end
+            nation.capitalCommunityId = best and best.id or nil
+            capital = best
+        end
+        if capital then
+            self:fortifyCapital(capital, nation)
+        end
+    end
+end
+
+function Simulation:declareWar(attackerNationId, defenderNationId, reason)
+    local attacker = self.nations[attackerNationId]
+    local defender = self.nations[defenderNationId]
+    if not attacker or not defender or attackerNationId == defenderNationId then
+        return false
+    end
+    attacker.wars = attacker.wars or {}
+    defender.wars = defender.wars or {}
+    if attacker.wars[defenderNationId] then
+        return false
+    end
+
+    local targetForAttacker = chooseWarTargetCommunity(self, attacker, defender)
+    local targetForDefender = chooseWarTargetCommunity(self, defender, attacker)
+    attacker.wars[defenderNationId] = {
+        since = self.tick,
+        targetCommunityId = targetForAttacker and targetForAttacker.id or defender.capitalCommunityId,
+        reason = reason or "border tension",
+        score = 0
+    }
+    defender.wars[attackerNationId] = {
+        since = self.tick,
+        targetCommunityId = targetForDefender and targetForDefender.id or attacker.capitalCommunityId,
+        reason = reason or "border tension",
+        score = 0
+    }
+    attacker.alliances = attacker.alliances or {}
+    defender.alliances = defender.alliances or {}
+    attacker.alliances[defenderNationId] = nil
+    defender.alliances[attackerNationId] = nil
+    attacker.mobilization = math.max(attacker.mobilization or 0, 0.72)
+    defender.mobilization = math.max(defender.mobilization or 0, 0.72)
+    attacker.lastWarTick = self.tick
+    defender.lastWarTick = self.tick
+    self:setNationRelation(attackerNationId, defenderNationId, math.min(self:nationRelation(attackerNationId, defenderNationId), -72))
+    if attacker.project then
+        attacker.project.timer = 0
+    end
+    if defender.project then
+        defender.project.timer = 0
+    end
+    self:recordEvent(
+        "war",
+        attacker.name .. " declared war on " .. defender.name,
+        "Reason: " .. tostring(reason or "border tension") .. ". Target: " .. tostring(targetForAttacker and targetForAttacker.name or "enemy capital") .. ".",
+        "high"
+    )
+    return true
+end
+
+function Simulation:endWar(a, b, reason)
+    local left = self.nations[a]
+    local right = self.nations[b]
+    if not left or not right then
+        return false
+    end
+    left.wars = left.wars or {}
+    right.wars = right.wars or {}
+    if not left.wars[b] and not right.wars[a] then
+        return false
+    end
+    left.wars[b] = nil
+    right.wars[a] = nil
+    left.mobilization = math.max(0, (left.mobilization or 0) * 0.35)
+    right.mobilization = math.max(0, (right.mobilization or 0) * 0.35)
+    left.warExhaustion = math.max(0, (left.warExhaustion or 0) * 0.55)
+    right.warExhaustion = math.max(0, (right.warExhaustion or 0) * 0.55)
+    self:setNationRelation(a, b, math.max(self:nationRelation(a, b), -8))
+    self:recordEvent("war", left.name .. " and " .. right.name .. " signed peace", tostring(reason or "The war cooled down."), "high")
+    return true
+end
+
+function Simulation:captureCommunity(targetCommunityId, attackerCommunityId, attacker)
+    local target = targetCommunityId and self.communities[targetCommunityId]
+    local attackerCommunity = attackerCommunityId and self.communities[attackerCommunityId]
+    local attackerNation = attackerCommunity and attackerCommunity.nationId and self.nations[attackerCommunity.nationId]
+    if not target or not attackerCommunity or not attackerNation or target.nationId == attackerNation.id then
+        return false
+    end
+
+    local oldNationId = target.nationId
+    local oldNation = oldNationId and self.nations[oldNationId]
+    local oldName = oldNation and oldNation.name or "independent rule"
+    target.nationId = attackerNation.id
+    target.parentNationCandidate = nil
+    target.highProsperityTicks = 0
+    target.secessionCooldown = self.tick + SECESSION_COOLDOWN
+    target.capturedTick = self.tick
+
+    for _, community in pairs(self.communities or {}) do
+        if community.id ~= target.id then
+            if community.nationId == attackerNation.id then
+                target.relations[community.id] = math.max(target.relations[community.id] or 0, 24)
+                community.relations[target.id] = math.max(community.relations[target.id] or 0, 20)
+            elseif oldNationId and community.nationId == oldNationId then
+                target.relations[community.id] = math.min(target.relations[community.id] or 0, -36)
+                community.relations[target.id] = math.min(community.relations[target.id] or 0, -42)
+            end
+        end
+    end
+
+    local center = self:nearestBuilding(target.x, target.y, "warehouse", target.id)
+    if center then
+        center.health = math.max(math.floor((center.maxHealth or 160) * 0.38), center.health or 0)
+        center.isCastle = false
+        center.castleNationId = nil
+        center.capitalCommunityId = nil
+    end
+
+    if oldNation and oldNation.capitalCommunityId == target.id then
+        oldNation.capitalCommunityId = nil
+    end
+
+    self:adjustNationRelation(attackerNation.id, oldNationId, -18)
+    Nation.recount(self)
+    self:refreshNationCapitals()
+    self:updateCommunityProjects(true)
+    self:recordEvent(
+        "war",
+        target.name .. " captured by " .. attackerNation.name,
+        "It was taken from " .. oldName .. (attacker and (" by Agent #" .. tostring(attacker.id)) or "") .. ".",
+        "high"
+    )
+    return true
+end
+
 function Simulation:updateDiplomacy()
     for id, community in pairs(self.communities) do
         for otherId, other in pairs(self.communities) do
@@ -1098,13 +1790,85 @@ function Simulation:updateDiplomacy()
     end
 
     for id, nation in pairs(self.nations) do
+        nation.diplomacy = nation.diplomacy or {}
+        nation.wars = nation.wars or {}
+        nation.alliances = nation.alliances or {}
+        nation.mobilization = math.max(0, (nation.mobilization or 0) * 0.965)
+        nation.warExhaustion = math.max(0, (nation.warExhaustion or 0) * 0.985)
         for otherId, other in pairs(self.nations) do
             if id ~= otherId then
+                other.diplomacy = other.diplomacy or {}
+                other.wars = other.wars or {}
+                other.alliances = other.alliances or {}
                 nation.relations[otherId] = nation.relations[otherId] or 0
                 local dominanceGap = (nation.dominance or 0) - (other.dominance or 0)
+                local border = borderPressureBetweenNations(self, id, otherId)
                 local pressure = dominanceGap > 35 and -0.018 or 0.012
+                pressure = pressure - math.min(border, 100) * 0.006
                 local prosperity = ((nation.avgProsperity or 0) + (other.avgProsperity or 0)) > 126 and 0.018 or 0
-                nation.relations[otherId] = math.max(-100, math.min(100, nation.relations[otherId] + pressure + prosperity))
+                local allied = nation.alliances[otherId] == true
+                local atWar = nation.wars[otherId] ~= nil
+                if allied then
+                    prosperity = prosperity + 0.012
+                    pressure = pressure * 0.35
+                elseif atWar then
+                    pressure = pressure - 0.028
+                    nation.mobilization = math.max(nation.mobilization or 0, 0.58)
+                    nation.warExhaustion = math.min(100, (nation.warExhaustion or 0) + 0.18 + math.max(0, 40 - (nation.avgProsperity or 0)) * 0.01)
+                    local target = chooseWarTargetCommunity(self, nation, other)
+                    if target and nation.wars[otherId] then
+                        nation.wars[otherId].targetCommunityId = target.id
+                    end
+                end
+                nation.relations[otherId] = clamp(nation.relations[otherId] + pressure + prosperity, -100, 100)
+            end
+        end
+    end
+
+    local handled = {}
+    for id, nation in pairs(self.nations) do
+        for otherId, other in pairs(self.nations) do
+            if id < otherId and not handled[id .. ":" .. otherId] then
+                handled[id .. ":" .. otherId] = true
+                local relation = (self:nationRelation(id, otherId) + self:nationRelation(otherId, id)) * 0.5
+                self:setNationRelation(id, otherId, relation)
+                local border = borderPressureBetweenNations(self, id, otherId)
+                local atWar = nation.wars and nation.wars[otherId] ~= nil
+                local allied = nation.alliances and nation.alliances[otherId] == true
+
+                if atWar then
+                    local since = nation.wars[otherId] and nation.wars[otherId].since or self.tick
+                    local longEnough = self.tick - since >= WAR_MIN_DURATION
+                    local exhausted = (nation.warExhaustion or 0) > 42 or (other.warExhaustion or 0) > 42
+                    if longEnough and (relation >= WAR_PEACE_RELATION or exhausted or border <= 0) then
+                        self:endWar(id, otherId, exhausted and "War exhaustion forced negotiations." or "Borders cooled and diplomats restored peace.")
+                    end
+                else
+                    if allied and relation < 22 then
+                        nation.alliances[otherId] = nil
+                        other.alliances[id] = nil
+                        self:recordEvent("nation", nation.name .. " and " .. other.name .. " ended their alliance", "Relations cooled.", "normal")
+                    elseif not allied and relation >= 58 and (nation.avgProsperity or 0) > 42 and (other.avgProsperity or 0) > 42 then
+                        nation.alliances[otherId] = true
+                        other.alliances[id] = true
+                        self:recordEvent("nation", nation.name .. " and " .. other.name .. " formed an alliance", "Trade and shared borders became friendly.", "high")
+                    end
+
+                    local canDeclare = self.tick - math.max(nation.lastWarTick or -9999, other.lastWarTick or -9999) >= WAR_COOLDOWN
+                    local borderCrisis = border >= 28 and relation <= -34
+                    local rivalry = math.abs((nation.dominance or 0) - (other.dominance or 0)) > 48 and relation <= -42
+                    if canDeclare
+                        and (nation.members or 0) >= 14
+                        and (other.members or 0) >= 14
+                        and (relation <= WAR_DECLARATION_RELATION or borderCrisis or rivalry) then
+                        local reason = borderCrisis and "border crisis" or (rivalry and "great power rivalry" or "hostile diplomacy")
+                        self:declareWar(id, otherId, reason)
+                    end
+                end
+
+                local state = relationState(relation, nation.wars and nation.wars[otherId], nation.alliances and nation.alliances[otherId])
+                nation.diplomacy[otherId] = { state = state, relation = relation, border = border, updated = self.tick }
+                other.diplomacy[id] = { state = state, relation = relation, border = border, updated = self.tick }
             end
         end
     end
@@ -1127,6 +1891,42 @@ function Simulation:chooseConflictTarget(community)
     if not community then
         return nil, 0
     end
+    local nation = community.nationId and self.nations[community.nationId]
+    if nation and nation.wars then
+        local bestWarTarget
+        local bestWarScore = 0
+        for enemyNationId, war in pairs(nation.wars) do
+            local enemyNation = self.nations[enemyNationId]
+            if enemyNation then
+                local target = war.targetCommunityId and self.communities[war.targetCommunityId]
+                if not target or target.nationId ~= enemyNationId or (target.members or 0) <= 0 then
+                    target = chooseWarTargetCommunity(self, nation, enemyNation)
+                    if target then
+                        war.targetCommunityId = target.id
+                    end
+                end
+                if target then
+                    local dx = community.x - target.x
+                    local dy = community.y - target.y
+                    local d = math.sqrt(dx * dx + dy * dy)
+                    local border = self:borderConflict(community.id, target.id)
+                    local relation = self:nationRelation(nation.id, enemyNationId)
+                    local score = 58 + math.max(0, -relation) * 0.65 + (nation.mobilization or 0) * 38 + border * 1.4 - d * 0.16
+                    if target.id == enemyNation.capitalCommunityId then
+                        score = score + 18
+                    end
+                    if score > bestWarScore then
+                        bestWarScore = score
+                        bestWarTarget = target.id
+                    end
+                end
+            end
+        end
+        if bestWarTarget then
+            return bestWarTarget, bestWarScore
+        end
+    end
+
     local bestId = nil
     local bestScore = 0
     for otherId, other in pairs(self.communities) do
@@ -1149,17 +1949,17 @@ function Simulation:chooseConflictTarget(community)
     return bestId, bestScore
 end
 
-function Simulation:prepareExplorationProject(community)
+local function chooseExplorationTarget(sim, community, attempts)
     local targetX, targetY
     local bestScore = -math.huge
-    for _ = 1, 80 do
-        local x, y = self.world:findRandomWalkable()
+    for _ = 1, attempts or 64 do
+        local x, y = sim.world:findRandomWalkable()
         local dx = x - community.x
         local dy = y - community.y
         local d2 = dx * dx + dy * dy
-        local claim = self.claims[self:claimKey(x, y)]
+        local claim = sim.claims[sim:claimKey(x, y)]
         if d2 > 420 and (not claim or claim.communityId == community.id) then
-            local pressure = self.world:resourcePressureAround(x, y, 7)
+            local pressure = sim.world:resourcePressureAround(x, y, 7)
             local score = pressure.food + pressure.animals * 2 + pressure.wood * 0.25 + pressure.water * 12 + math.sqrt(d2) * 0.5
             if score > bestScore then
                 bestScore = score
@@ -1169,18 +1969,18 @@ function Simulation:prepareExplorationProject(community)
     end
 
     if not targetX then
-        targetX, targetY = self.world:findRandomWalkable()
+        targetX, targetY = sim.world:findRandomWalkable()
     end
+    return targetX, targetY
+end
 
-    local candidates = {}
-    for _, agent in ipairs(self.agents) do
-        if agent.alive and agent.communityId == community.id and agent.age > 16 and (agent.prosperity or 0) > 42 then
-            candidates[#candidates + 1] = agent
-        end
+local function sendExpeditionTeam(sim, community, candidates, targetX, targetY)
+    if #candidates < 2 then
+        return nil
     end
 
     local explorers = {}
-    local expeditionId = community.id .. ":" .. tostring(self.tick)
+    local expeditionId = community.id .. ":" .. tostring(sim.tick) .. ":" .. tostring(math.random(1, 1000000))
     local count = math.min(#candidates, math.random(2, 4))
     for _ = 1, count do
         local index = math.random(1, #candidates)
@@ -1192,9 +1992,9 @@ function Simulation:prepareExplorationProject(community)
                 parentCommunityId = community.id,
                 targetX = targetX,
                 targetY = targetY,
-                expires = self.tick + PROJECT_DURATION * 3
+                expires = sim.tick + PROJECT_DURATION * 3
             }
-            self:leaveCommunity(agent)
+            sim:leaveCommunity(agent)
             agent.homeId = nil
             agent.homeX = nil
             agent.homeY = nil
@@ -1204,46 +2004,40 @@ function Simulation:prepareExplorationProject(community)
     return { x = targetX, y = targetY, explorers = explorers, expeditionId = expeditionId, parentCommunityId = community.id }
 end
 
+function Simulation:prepareExplorationProject(community)
+    local candidates = {}
+    for _, agent in ipairs(self.agents) do
+        if agent.alive and agent.communityId == community.id and agent.age > 16 and (agent.prosperity or 0) > 42 then
+            candidates[#candidates + 1] = agent
+        end
+    end
+
+    local targetX, targetY = chooseExplorationTarget(self, community, 80)
+    return sendExpeditionTeam(self, community, candidates, targetX, targetY)
+end
+
 function Simulation:startAgentExploration(agent)
     local community = agent and agent.communityId and self.communities[agent.communityId]
     if not community or not community.hasWarehouse or agent.expedition then
         return false
     end
 
-    local targetX, targetY
-    local bestScore = -math.huge
-    for _ = 1, 64 do
-        local x, y = self.world:findRandomWalkable()
-        local dx = x - community.x
-        local dy = y - community.y
-        local d2 = dx * dx + dy * dy
-        local claim = self.claims[self:claimKey(x, y)]
-        if d2 > 420 and (not claim or claim.communityId == community.id) then
-            local pressure = self.world:resourcePressureAround(x, y, 7)
-            local score = pressure.food + pressure.animals * 2 + pressure.wood * 0.25 + pressure.water * 12 + math.sqrt(d2) * 0.5
-            if score > bestScore then
-                bestScore = score
-                targetX, targetY = x, y
-            end
+    local candidates = { agent }
+    for _, other in ipairs(self.agents) do
+        if other.alive
+            and other.id ~= agent.id
+            and other.communityId == community.id
+            and not other.expedition
+            and other.age > 16
+            and (other.prosperity or 0) > 38
+            and (other.hunger or 0) < 72
+            and (other.thirst or 0) < 72 then
+            candidates[#candidates + 1] = other
         end
     end
 
-    if not targetX then
-        targetX, targetY = self.world:findRandomWalkable()
-    end
-
-    agent.expedition = {
-        id = community.id .. ":" .. tostring(self.tick) .. ":" .. tostring(agent.id),
-        parentCommunityId = community.id,
-        targetX = targetX,
-        targetY = targetY,
-        expires = self.tick + PROJECT_DURATION * 3
-    }
-    self:leaveCommunity(agent)
-    agent.homeId = nil
-    agent.homeX = nil
-    agent.homeY = nil
-    return true
+    local targetX, targetY = chooseExplorationTarget(self, community, 64)
+    return sendExpeditionTeam(self, community, candidates, targetX, targetY) ~= nil
 end
 
 function Simulation:setCommunityProject(communityId, kind)
@@ -1253,15 +2047,15 @@ function Simulation:setCommunityProject(communityId, kind)
     end
 
     community.project = {
-        kind = "micro",
+        kind = kind or "develop",
         targetCommunityId = nil,
         timer = 0
     }
-    community.mood = "micro"
+    community.mood = community.project.kind
     local nation = community.nationId and self.nations[community.nationId]
     if nation then
         nation.project = {
-            kind = "micro",
+            kind = kind or "develop",
             targetNationId = nil,
             targetCommunityId = nil,
             timer = 0
@@ -1275,17 +2069,19 @@ function Simulation:updateCommunityProjects(force)
     Nation.recount(self)
 
     for _, nation in pairs(self.nations) do
+        local project = NationAI.chooseMacro and NationAI.chooseMacro(nation, self) or { kind = (nation.members or 0) > 0 and "develop" or "none" }
         nation.project = nation.project or {}
-        nation.project.kind = (nation.members or 0) > 0 and "micro" or "none"
-        nation.project.targetNationId = nil
-        nation.project.targetCommunityId = nil
-        nation.project.timer = 0
+        nation.project.kind = project.kind or "develop"
+        nation.project.targetNationId = project.targetNationId
+        nation.project.targetCommunityId = project.targetCommunityId
+        nation.project.timer = project.timer or 0
     end
 
     for _, community in pairs(self.communities) do
         local nation = community.nationId and self.nations[community.nationId]
+        local project = nation and nation.project or (NationAI.chooseSettlementMacro and NationAI.chooseSettlementMacro(community, self) or nil)
         community.project = {
-            kind = community.hasWarehouse and "micro" or "founding",
+            kind = community.hasWarehouse and ((project and project.kind) or "develop") or "founding",
             targetCommunityId = nil,
             timer = 0,
             nationId = nation and nation.id or nil,
@@ -1339,6 +2135,156 @@ local function routeKey(a, b)
     return tostring(a) .. ":" .. tostring(b)
 end
 
+local function pointKey(x, y)
+    return tostring(x) .. ":" .. tostring(y)
+end
+
+local function roadTileAllowed(tile)
+    if not tile or tile.building then
+        return false
+    end
+    return tile.type == Resources.TILE.grass
+        or tile.type == Resources.TILE.forest
+        or tile.type == Resources.TILE.sand
+        or tile.type == Resources.TILE.snow
+        or tile.type == Resources.TILE.path
+        or tile.type == Resources.TILE.port
+end
+
+local function roadTileCost(tile, x, y, seed)
+    local cost = 1
+    if tile.type == Resources.TILE.path then
+        cost = 0.35
+    elseif tile.type == Resources.TILE.port then
+        cost = 0.45
+    elseif tile.type == Resources.TILE.grass then
+        cost = 1.0
+    elseif tile.type == Resources.TILE.sand then
+        cost = 1.15
+    elseif tile.type == Resources.TILE.forest then
+        cost = 1.75
+    elseif tile.type == Resources.TILE.snow then
+        cost = 2.1
+    end
+    local wiggle = love.math.noise((x + seed) * 0.31, (y - seed) * 0.31)
+    return cost + wiggle * 0.22
+end
+
+local function findRoadEndpoint(sim, community)
+    if not community then
+        return nil
+    end
+    local warehouse = sim:nearestBuilding(community.x, community.y, "warehouse", community.id)
+    local cx = warehouse and (warehouse.x + ((warehouse.width or 1) - 1) * 0.5) or community.x
+    local cy = warehouse and (warehouse.y + ((warehouse.height or 1) - 1) * 0.5) or community.y
+    local best
+    local bestD = math.huge
+    for radius = 1, 6 do
+        for y = math.max(1, math.floor(cy - radius)), math.min(sim.world.height, math.ceil(cy + radius)) do
+            for x = math.max(1, math.floor(cx - radius)), math.min(sim.world.width, math.ceil(cx + radius)) do
+                local tile = sim.world:get(x, y)
+                if roadTileAllowed(tile) then
+                    local dx = x - cx
+                    local dy = y - cy
+                    local d = dx * dx + dy * dy
+                    if d < bestD then
+                        best = { x = x, y = y }
+                        bestD = d
+                    end
+                end
+            end
+        end
+        if best then
+            return best
+        end
+    end
+    return nil
+end
+
+local function findRoadPath(sim, start, goal, maxDistance)
+    if not start or not goal then
+        return nil
+    end
+
+    local minX = math.max(1, math.floor(math.min(start.x, goal.x) - maxDistance))
+    local maxX = math.min(sim.world.width, math.ceil(math.max(start.x, goal.x) + maxDistance))
+    local minY = math.max(1, math.floor(math.min(start.y, goal.y) - maxDistance))
+    local maxY = math.min(sim.world.height, math.ceil(math.max(start.y, goal.y) + maxDistance))
+    local goalKey = pointKey(goal.x, goal.y)
+    local startKey = pointKey(start.x, start.y)
+    local seed = sim.world.seed or 1
+    local open = { { x = start.x, y = start.y, key = startKey, g = 0, f = 0 } }
+    local bestCost = { [startKey] = 0 }
+    local cameFrom = {}
+    local closed = {}
+    local visited = 0
+    local maxVisited = math.min(6500, (maxX - minX + 1) * (maxY - minY + 1))
+
+    local function heuristic(x, y)
+        return (math.abs(goal.x - x) + math.abs(goal.y - y)) * 0.92
+    end
+
+    while #open > 0 and visited < maxVisited do
+        local bestIndex = 1
+        local bestF = open[1].f
+        for i = 2, #open do
+            if open[i].f < bestF then
+                bestIndex = i
+                bestF = open[i].f
+            end
+        end
+
+        local current = table.remove(open, bestIndex)
+        if not closed[current.key] then
+            closed[current.key] = true
+            visited = visited + 1
+            if current.key == goalKey then
+                local path = {}
+                local trace = goalKey
+                while trace do
+                    local px, py = trace:match("^(%-?%d+):(%-?%d+)$")
+                    path[#path + 1] = { x = tonumber(px), y = tonumber(py) }
+                    if trace == startKey then
+                        break
+                    end
+                    trace = cameFrom[trace]
+                end
+                local ordered = {}
+                for i = #path, 1, -1 do
+                    ordered[#ordered + 1] = path[i]
+                end
+                return ordered
+            end
+
+            for _, dir in ipairs({ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }) do
+                local nx = current.x + dir[1]
+                local ny = current.y + dir[2]
+                if nx >= minX and nx <= maxX and ny >= minY and ny <= maxY then
+                    local tile = sim.world:get(nx, ny)
+                    if roadTileAllowed(tile) then
+                        local key = pointKey(nx, ny)
+                        if not closed[key] then
+                            local newCost = current.g + roadTileCost(tile, nx, ny, seed)
+                            if not bestCost[key] or newCost < bestCost[key] then
+                                bestCost[key] = newCost
+                                cameFrom[key] = current.key
+                                open[#open + 1] = {
+                                    x = nx,
+                                    y = ny,
+                                    key = key,
+                                    g = newCost,
+                                    f = newCost + heuristic(nx, ny)
+                                }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
 local function storeCanPay(store, cost)
     for resource, amount in pairs(cost or {}) do
         if (store[resource] or 0) < amount then
@@ -1352,6 +2298,99 @@ local function spendStore(store, cost)
     for resource, amount in pairs(cost or {}) do
         store[resource] = (store[resource] or 0) - amount
     end
+end
+
+function Simulation:routeEndpointActive(communityId)
+    local community = communityId and self.communities[communityId]
+    return community
+        and not community.dead
+        and community.hasWarehouse
+        and (community.members or 0) > 0
+end
+
+function Simulation:routePointInUse(x, y, exceptKey)
+    local key = pointKey(x, y)
+    for routeKeyValue, route in pairs(self.tradeRoutes or {}) do
+        if routeKeyValue ~= exceptKey and route.kind == "path" then
+            for _, point in ipairs(route.path or {}) do
+                if point.key == key or (point.x == x and point.y == y) then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+function Simulation:removeTradeRoute(key, route)
+    route = route or (self.tradeRoutes and self.tradeRoutes[key])
+    if not route then
+        return false
+    end
+
+    if route.kind == "path" then
+        for _, point in ipairs(route.path or {}) do
+            local tile = self.world:get(point.x, point.y)
+            if tile and tile.type == Resources.TILE.path and not self:routePointInUse(point.x, point.y, key) then
+                if point.originalType and point.originalType ~= Resources.TILE.path then
+                    tile.type = point.originalType
+                    tile.food = point.food or 0
+                    tile.wood = point.wood or 0
+                    tile.stone = point.stone or 0
+                    tile.iron = point.iron or 0
+                    tile.gold = point.gold or 0
+                    tile.animals = point.animals or 0
+                    tile.maxFood = point.maxFood or 0
+                    tile.maxWood = point.maxWood or 0
+                    tile.maxStone = point.maxStone or 0
+                    tile.maxIron = point.maxIron or 0
+                    tile.maxGold = point.maxGold or 0
+                    tile.maxAnimals = point.maxAnimals or 0
+                elseif point.originalType == Resources.TILE.path then
+                    tile.type = Resources.TILE.grass
+                    tile.food = 0
+                    tile.wood = 0
+                    tile.stone = 0
+                    tile.iron = 0
+                    tile.gold = 0
+                    tile.animals = 0
+                    tile.maxFood = 1
+                    tile.maxWood = 0
+                    tile.maxStone = 0
+                    tile.maxIron = 0
+                    tile.maxGold = 0
+                    tile.maxAnimals = 0
+                end
+            end
+        end
+        self.world:markIndexDirty()
+    end
+
+    self.tradeRoutes[key] = nil
+    return true
+end
+
+function Simulation:cleanupTradeRoutes()
+    local removed = false
+    for key, route in pairs(self.tradeRoutes or {}) do
+        local brokenPath = false
+        if route.kind == "path" then
+            for _, point in ipairs(route.path or {}) do
+                local tile = self.world:get(point.x, point.y)
+                if not tile or tile.type ~= Resources.TILE.path then
+                    brokenPath = true
+                    break
+                end
+            end
+        end
+        if brokenPath or not self:routeEndpointActive(route.a) or not self:routeEndpointActive(route.b) then
+            removed = self:removeTradeRoute(key, route) or removed
+        end
+    end
+    if removed then
+        self.world:recount()
+    end
+    return removed
 end
 
 function Simulation:updateDisease()
@@ -1375,14 +2414,22 @@ function Simulation:updateDisease()
             local avgCrowd = sample > 0 and crowd / sample or 0
             local infectedRatio = (community.infected or 0) / math.max(1, community.members or 1)
             local housingDeficit = math.max(0, (community.members or 0) - (community.houses or 0) * 2)
-            community.diseasePressure = math.max(0, avgCrowd - 13) * 2.2
-                + infectedRatio * 42
-                + housingDeficit * 0.65
-                - (community.shrines or 0) * 1.2
+            community.diseasePressure = math.max(0, avgCrowd - 16) * 1.35
+                + infectedRatio * 25
+                + housingDeficit * 0.35
+                - (community.shrines or 0) * 2.0
                 - (community.ports or 0) * 0.5
             community.diseasePressure = math.max(0, math.min(100, community.diseasePressure))
+            if (community.infected or 0) > 0 and not community.outbreakActive then
+                community.outbreakActive = true
+                self:recordEvent("disease", "Outbreak in " .. community.name, tostring(community.infected) .. " infected, pressure " .. tostring(math.floor(community.diseasePressure or 0)) .. ".", "high")
+            elseif (community.infected or 0) == 0 and community.outbreakActive then
+                community.outbreakActive = false
+                self:recordEvent("disease", "Outbreak fades", community.name .. " has no active infections.", "normal")
+            end
         elseif community then
             community.diseasePressure = 0
+            community.outbreakActive = false
         end
     end
 end
@@ -1397,7 +2444,7 @@ function Simulation:findPortSite(community)
             for xx = math.max(1, math.floor(community.x - radius)), math.min(self.world.width, math.ceil(community.x + radius)) do
                 local tile = self.world:get(xx, yy)
                 if tile and not tile.building
-                    and (tile.type == Resources.TILE.grass or tile.type == Resources.TILE.forest or tile.type == Resources.TILE.sand or tile.type == Resources.TILE.path)
+                    and (tile.type == Resources.TILE.grass or tile.type == Resources.TILE.forest or tile.type == Resources.TILE.sand)
                     and self.world:hasWaterNear(xx, yy) then
                     local dx = xx - community.x
                     local dy = yy - community.y
@@ -1431,8 +2478,8 @@ function Simulation:buildSettlementPort(community)
     spendStore(community.store, cost)
     local tile = self.world:get(site.x, site.y)
     tile.type = Resources.TILE.port
-    tile.food, tile.wood, tile.stone, tile.iron, tile.animals = 0, 0, 0, 0, 0
-    tile.maxFood, tile.maxWood, tile.maxStone, tile.maxIron, tile.maxAnimals = 0, 0, 0, 0, 0
+    tile.food, tile.wood, tile.stone, tile.iron, tile.gold, tile.animals = 0, 0, 0, 0, 0, 0
+    tile.maxFood, tile.maxWood, tile.maxStone, tile.maxIron, tile.maxGold, tile.maxAnimals = 0, 0, 0, 0, 0, 0
     local building = {
         id = #self.world.buildings + 1,
         type = "port",
@@ -1461,45 +2508,79 @@ end
 
 function Simulation:buildLandRoute(a, b)
     if not a or not b or not a.store then
-        return false
+        return nil
     end
-    local dx = b.x - a.x
-    local dy = b.y - a.y
-    local steps = math.max(math.abs(dx), math.abs(dy))
-    if steps < 4 or steps > 80 then
-        return false
+    local start = findRoadEndpoint(self, a)
+    local goal = findRoadEndpoint(self, b)
+    if not start or not goal then
+        return nil
     end
-    local cost = { wood = math.ceil(steps * 0.7), stone = math.ceil(steps * 0.3) }
+
+    local straightDistance = math.abs(goal.x - start.x) + math.abs(goal.y - start.y)
+    if straightDistance < 4 or straightDistance > 95 then
+        return nil
+    end
+
+    local path = findRoadPath(self, start, goal, math.max(16, straightDistance * 0.45))
+    if not path or #path < 4 or #path > 140 then
+        return nil
+    end
+
+    local cost = { wood = math.ceil(#path * 0.55), stone = math.ceil(#path * 0.22) }
     if not storeCanPay(a.store, cost) then
-        return false
+        return nil
     end
-    local points = {}
-    for i = 0, steps do
-        local x = math.floor(a.x + dx * (i / steps) + 0.5)
-        local y = math.floor(a.y + dy * (i / steps) + 0.5)
-        local tile = self.world:get(x, y)
-        if tile and not tile.building and (tile.type == Resources.TILE.grass or tile.type == Resources.TILE.forest or tile.type == Resources.TILE.sand or tile.type == Resources.TILE.snow or tile.type == Resources.TILE.path) then
-            points[#points + 1] = { x = x, y = y }
-        end
-    end
-    if #points < math.max(3, steps * 0.55) then
-        return false
-    end
+
     spendStore(a.store, cost)
-    for _, p in ipairs(points) do
+    local routePath = {}
+    for _, p in ipairs(path) do
         local tile = self.world:get(p.x, p.y)
-        if tile and not tile.building then
+        if tile and roadTileAllowed(tile) then
+            routePath[#routePath + 1] = {
+                x = p.x,
+                y = p.y,
+                key = pointKey(p.x, p.y),
+                originalType = tile.type,
+                food = tile.food,
+                wood = tile.wood,
+                stone = tile.stone,
+                iron = tile.iron,
+                gold = tile.gold,
+                animals = tile.animals,
+                maxFood = tile.maxFood,
+                maxWood = tile.maxWood,
+                maxStone = tile.maxStone,
+                maxIron = tile.maxIron,
+                maxGold = tile.maxGold,
+                maxAnimals = tile.maxAnimals
+            }
             tile.type = Resources.TILE.path
             tile.food = 0
             tile.wood = 0
+            tile.stone = 0
+            tile.iron = 0
+            tile.gold = 0
             tile.animals = 0
             tile.maxFood = 0
             tile.maxWood = 0
+            tile.maxStone = 0
+            tile.maxIron = 0
+            tile.maxGold = 0
             tile.maxAnimals = 0
+            tile.mineResource = nil
+            tile.mineReserve = nil
         end
     end
     self.world:markIndexDirty()
-    return true
+    return {
+        path = routePath,
+        length = #routePath,
+        cost = cost,
+        startX = start.x,
+        startY = start.y,
+        endX = goal.x,
+        endY = goal.y
+    }
 end
 
 function Simulation:ensureTradeRoute(a, b)
@@ -1507,12 +2588,26 @@ function Simulation:ensureTradeRoute(a, b)
         return nil
     end
     local key = routeKey(a.id, b.id)
-    if self.tradeRoutes[key] then
-        return self.tradeRoutes[key]
+    local existing = self.tradeRoutes[key]
+    if existing then
+        if self:routeEndpointActive(existing.a) and self:routeEndpointActive(existing.b) then
+            return existing
+        end
+        self:removeTradeRoute(key, existing)
     end
     local relation = (a.relations and a.relations[b.id]) or (b.relations and b.relations[a.id]) or 0
     if a.nationId and b.nationId and a.nationId == b.nationId then
         relation = relation + 35
+    elseif a.nationId and b.nationId then
+        local nationRelation = self:nationRelation(a.nationId, b.nationId)
+        local atWar = self.nations[a.nationId] and self.nations[a.nationId].wars and self.nations[a.nationId].wars[b.nationId]
+        if atWar then
+            return nil
+        end
+        relation = relation + nationRelation * 0.45
+        if self.nations[a.nationId] and self.nations[a.nationId].alliances and self.nations[a.nationId].alliances[b.nationId] then
+            relation = relation + 24
+        end
     end
     if relation < 12 then
         return nil
@@ -1522,7 +2617,11 @@ function Simulation:ensureTradeRoute(a, b)
     local dy = a.y - b.y
     local distance = math.sqrt(dx * dx + dy * dy)
     local kind = nil
-    if distance <= 70 and self:buildLandRoute(a, b) then
+    local landRoute = nil
+    if distance <= 85 then
+        landRoute = self:buildLandRoute(a, b)
+    end
+    if landRoute then
         kind = "path"
     elseif distance <= 140 then
         if not a.hasPort then
@@ -1538,35 +2637,87 @@ function Simulation:ensureTradeRoute(a, b)
     if not kind then
         return nil
     end
-    local route = { id = self.nextTradeRouteId, a = a.id, b = b.id, kind = kind, createdTick = self.tick }
+    local route = {
+        id = self.nextTradeRouteId,
+        a = a.id,
+        b = b.id,
+        kind = kind,
+        createdTick = self.tick,
+        path = landRoute and landRoute.path or nil,
+        length = landRoute and landRoute.length or nil,
+        startX = landRoute and landRoute.startX or nil,
+        startY = landRoute and landRoute.startY or nil,
+        endX = landRoute and landRoute.endX or nil,
+        endY = landRoute and landRoute.endY or nil
+    }
     self.nextTradeRouteId = self.nextTradeRouteId + 1
     self.tradeRoutes[key] = route
+    self:recordEvent(
+        "trade",
+        "Trade route opened",
+        a.name .. " connected with " .. b.name .. " by " .. (kind == "path" and "road" or "sea route") .. ".",
+        "normal"
+    )
     return route
 end
 
 function Simulation:tradeBetween(a, b, route)
     local relation = (a.relations and a.relations[b.id]) or (b.relations and b.relations[a.id]) or 0
     local trust = math.max(0, relation + ((a.nationId and b.nationId and a.nationId == b.nationId) and 45 or 0))
+    if a.nationId and b.nationId and a.nationId ~= b.nationId then
+        local nation = self.nations[a.nationId]
+        if nation and nation.wars and nation.wars[b.nationId] then
+            return
+        end
+        trust = math.max(0, trust + self:nationRelation(a.nationId, b.nationId) * 0.35 + ((nation and nation.alliances and nation.alliances[b.nationId]) and 20 or 0))
+    end
     if trust <= 0 then
         return
     end
     local capacity = route.kind == "port" and 14 or 8
     capacity = capacity * math.min(2.0, 0.65 + trust / 80)
+    local prices = { food = 0.16, wood = 0.10, stone = 0.13, iron = 0.58, animals = 0.42 }
     local resources = { "food", "wood", "stone", "iron", "animals" }
-    for _, resource in ipairs(resources) do
-        local sa = a.store and (a.store[resource] or 0) or 0
-        local sb = b.store and (b.store[resource] or 0) or 0
-        local needA = (resource == "food" and (a.members or 0) * 2.2 or (a.members or 0) * 0.35)
-        local needB = (resource == "food" and (b.members or 0) * 2.2 or (b.members or 0) * 0.35)
-        if sa > needA and sb < needB then
-            local moved = math.min(capacity, sa - needA, needB - sb)
-            a.store[resource] = sa - moved
-            b.store[resource] = sb + moved
-        elseif sb > needB and sa < needA then
-            local moved = math.min(capacity, sb - needB, needA - sa)
-            b.store[resource] = sb - moved
-            a.store[resource] = sa + moved
+
+    local function reserve(community, resource)
+        local members = math.max(1, community.members or 1)
+        if resource == "food" then
+            return members * 2.4
+        elseif resource == "animals" then
+            return members * 0.45
+        elseif resource == "iron" then
+            return math.max(4, members * 0.10)
+        elseif resource == "stone" then
+            return members * 0.42
         end
+        return members * 0.50
+    end
+
+    local function buyFrom(seller, buyer, resource)
+        if not seller.store or not buyer.store then
+            return
+        end
+        seller.store.gold = seller.store.gold or 0
+        buyer.store.gold = buyer.store.gold or 0
+        local price = prices[resource] or 1
+        local sellerReserve = reserve(seller, resource)
+        local buyerReserve = reserve(buyer, resource)
+        local surplus = math.max(0, (seller.store[resource] or 0) - sellerReserve * 1.35)
+        local shortage = math.max(0, buyerReserve - (buyer.store[resource] or 0))
+        local affordable = buyer.store.gold / price
+        local moved = math.min(capacity, surplus, shortage, affordable)
+        if moved <= 0 then
+            return
+        end
+        seller.store[resource] = (seller.store[resource] or 0) - moved
+        buyer.store[resource] = (buyer.store[resource] or 0) + moved
+        buyer.store.gold = buyer.store.gold - moved * price
+        seller.store.gold = seller.store.gold + moved * price
+    end
+
+    for _, resource in ipairs(resources) do
+        buyFrom(a, b, resource)
+        buyFrom(b, a, resource)
     end
 end
 
@@ -1574,6 +2725,7 @@ function Simulation:updateTradeEconomy()
     if not self.economyEnabled then
         return
     end
+    self:cleanupTradeRoutes()
     local list = {}
     for _, community in pairs(self.communities) do
         if not community.dead and community.hasWarehouse and (community.members or 0) > 0 then
@@ -1605,7 +2757,8 @@ end
 function Simulation:syncCommunityStores()
     for _, community in pairs(self.communities) do
         if community.hasWarehouse then
-            community.store = community.store or { food = 0, wood = 0, stone = 0, iron = 0, animals = 0 }
+            community.store = community.store or { food = 0, wood = 0, stone = 0, iron = 0, gold = 0, animals = 0 }
+            community.store.gold = community.store.gold or 0
         end
     end
 end
@@ -1663,21 +2816,68 @@ function Simulation:nearAgents(x, y, radius, excludeId)
     return result
 end
 
-function Simulation:update(dt)
+function Simulation:update(dt, options)
+    options = options or {}
     self.accumulator = self.accumulator + dt
     local steps = 0
-    local maxSteps = 3
-    while self.accumulator >= self.tickStep and steps < maxSteps do
-        self.accumulator = self.accumulator - self.tickStep
-        self:step()
-        steps = steps + 1
+    local maxSteps = options.maxSteps or 3
+    local frameBudgetMs = options.frameBudgetMs
+    local yieldEvery = options.yieldEvery
+    local start = nowSeconds()
+    local workStart = start
+
+    while (self._stepCoroutine or self.accumulator >= self.tickStep) and steps < maxSteps do
+        if frameBudgetMs and (nowSeconds() - start) * 1000 >= frameBudgetMs then
+            break
+        end
+
+        if not self._stepCoroutine then
+            self.accumulator = self.accumulator - self.tickStep
+            self._stepStartTime = nowSeconds()
+            self._stepCoroutine = coroutine.create(function()
+                self:step({ yieldEvery = yieldEvery })
+            end)
+        end
+
+        local ok, err = coroutine.resume(self._stepCoroutine)
+        if not ok then
+            self._stepCoroutine = nil
+            error(err)
+        end
+
+        if coroutine.status(self._stepCoroutine) == "dead" then
+            self._stepCoroutine = nil
+            steps = steps + 1
+            local stepMs = (nowSeconds() - (self._stepStartTime or nowSeconds())) * 1000
+            self._stepStartTime = nil
+            self.realtime = self.realtime or {}
+            self.realtime.lastStepMs = stepMs
+            self.realtime.avgStepMs = (self.realtime.avgStepMs or stepMs) * 0.86 + stepMs * 0.14
+            self.realtime.completedSteps = (self.realtime.completedSteps or 0) + 1
+        end
     end
-    if steps >= maxSteps then
-        self.accumulator = math.min(self.accumulator, self.tickStep)
+
+    if steps >= maxSteps or (frameBudgetMs and (nowSeconds() - start) * 1000 >= frameBudgetMs) then
+        self.accumulator = math.min(self.accumulator, self.tickStep * 8)
+    end
+
+    self.realtime = self.realtime or {}
+    self.realtime.workMs = (nowSeconds() - workStart) * 1000
+    self.realtime.backlogTicks = math.max(0, self.accumulator / math.max(0.0001, self.tickStep))
+    self.realtime.partialStep = self._stepCoroutine ~= nil
+    self.realtime.completedThisFrame = steps
+end
+
+function Simulation:maybeYieldStep(options, counter)
+    local every = options and options.yieldEvery
+    local co, isMain = coroutine.running()
+    if every and every > 0 and counter % every == 0 and co and not isMain then
+        coroutine.yield()
     end
 end
 
-function Simulation:step()
+function Simulation:step(options)
+    options = options or {}
     self.tick = self.tick + 1
     self:rebuildSpatial()
 
@@ -1703,11 +2903,14 @@ function Simulation:step()
     end
     self.stats.actions = {}
 
+    local processedAgents = 0
     for _, agent in ipairs(self.agents) do
         if agent.alive then
             agent:tick(self)
             self.stats.actions[agent.action] = (self.stats.actions[agent.action] or 0) + 1
         end
+        processedAgents = processedAgents + 1
+        self:maybeYieldStep(options, processedAgents)
     end
 
     local alive = {}
@@ -1721,6 +2924,9 @@ function Simulation:step()
     end
     self.agents = alive
     self.stats.deaths = self.stats.deaths + deaths
+    if deaths > 0 then
+        self:recordEvent("people", tostring(deaths) .. (deaths == 1 and " death" or " deaths"), "Population fell to " .. tostring(#self.agents) .. ".", deaths >= 5 and "high" or "normal")
+    end
 
     if self.tick % 4 == 0 then
         self.world:update(true, 4)
@@ -1739,23 +2945,11 @@ function Simulation:step()
         self:assignHomes()
         self:syncCommunityStores()
         self:updateProsperity()
+        if self.tick % 120 == 0 then
+            Nation.recount(self)
+            self:refreshNationCapitals()
+        end
     end
-end
-
-function Simulation:draw()
-    love.graphics.push()
-    love.graphics.scale(self.camera.zoom, self.camera.zoom)
-    love.graphics.translate(-self.camera.x, -self.camera.y)
-    self.world:draw(self.communities, self.claims, self.claimEdges, self.camera)
-    for _, agent in ipairs(self.agents) do
-        local community = agent.communityId and self.communities[agent.communityId]
-        agent.currentDrawCommunityColor = community and community.color or nil
-        agent.currentDrawSelected = agent.id == self.selectedAgentId
-        agent:draw()
-        agent.currentDrawCommunityColor = nil
-        agent.currentDrawSelected = nil
-    end
-    love.graphics.pop()
 end
 
 return Simulation

@@ -1,5 +1,4 @@
 local Resources = require("src.systems.resources")
-local Sprites = require("src.ui.sprites")
 
 local World = {}
 World.__index = World
@@ -59,6 +58,8 @@ local function tileHasResource(tile, resource)
         return tile.type == Resources.TILE.water
     elseif resource == "animals" then
         return (tile.animals or 0) >= 1
+    elseif resource == "gold" then
+        return (tile.gold or 0) >= 1
     end
     return (tile[resource] or 0) >= 2
 end
@@ -69,7 +70,7 @@ local function fitsBuildCandidate(world, x, y, kind)
         for xx = x, x + size - 1 do
             local tile = world:get(xx, yy)
             if kind == "mine" then
-                if not tile or tile.type ~= Resources.TILE.rock or ((tile.stone or 0) <= 1 and (tile.iron or 0) <= 0 and (tile.maxStone or 0) <= 0 and (tile.maxIron or 0) <= 0) then
+                if not tile or tile.type ~= Resources.TILE.rock or ((tile.stone or 0) <= 1 and (tile.iron or 0) <= 0 and (tile.gold or 0) <= 0 and (tile.maxStone or 0) <= 0 and (tile.maxIron or 0) <= 0 and (tile.maxGold or 0) <= 0) then
                     return false
                 end
             elseif kind == "farm" then
@@ -77,11 +78,11 @@ local function fitsBuildCandidate(world, x, y, kind)
                     return false
                 end
             elseif kind == "port" then
-                if not tile or (tile.type ~= Resources.TILE.grass and tile.type ~= Resources.TILE.forest and tile.type ~= Resources.TILE.sand and tile.type ~= Resources.TILE.path) or not world:hasWaterNear(xx, yy) then
+                if not tile or (tile.type ~= Resources.TILE.grass and tile.type ~= Resources.TILE.forest and tile.type ~= Resources.TILE.sand) or not world:hasWaterNear(xx, yy) then
                     return false
                 end
             elseif kind == "house" then
-                if not tile or (tile.type ~= Resources.TILE.grass and tile.type ~= Resources.TILE.forest and tile.type ~= Resources.TILE.path) then
+                if not tile or (tile.type ~= Resources.TILE.grass and tile.type ~= Resources.TILE.forest) then
                     return false
                 end
                 for ny = math.max(1, yy - 1), math.min(world.height, yy + 1) do
@@ -92,13 +93,49 @@ local function fitsBuildCandidate(world, x, y, kind)
                     end
                 end
             else
-                if not tile or (tile.type ~= Resources.TILE.grass and tile.type ~= Resources.TILE.forest and tile.type ~= Resources.TILE.path) then
+                if not tile or (tile.type ~= Resources.TILE.grass and tile.type ~= Resources.TILE.forest) then
                     return false
                 end
             end
         end
     end
     return true
+end
+
+local function nearestFarmExpansionSite(world, sx, sy, communityId)
+    if not communityId then
+        return nil
+    end
+
+    local farms = {}
+    for _, building in ipairs(world.buildings or {}) do
+        if building.active ~= false and building.type == "farm" and building.communityId == communityId then
+            farms[#farms + 1] = building
+        end
+    end
+    if #farms == 0 then
+        return nil
+    end
+
+    local best
+    local bestScore = math.huge
+    for _, farm in ipairs(farms) do
+        for y = math.max(1, farm.y - 2), math.min(world.height, farm.y + 2) do
+            for x = math.max(1, farm.x - 2), math.min(world.width, farm.x + 2) do
+                local adjacency = math.abs(x - farm.x) + math.abs(y - farm.y)
+                if adjacency > 0 and adjacency <= 2 and fitsBuildCandidate(world, x, y, "farm") then
+                    local dx = x - sx
+                    local dy = y - sy
+                    local score = adjacency * 12 + (dx * dx + dy * dy) * 0.04
+                    if score < bestScore then
+                        best = { x = x, y = y, tile = world.tiles[y][x], distance = math.sqrt(dx * dx + dy * dy), expandsFarm = farm.id }
+                        bestScore = score
+                    end
+                end
+            end
+        end
+    end
+    return best
 end
 
 local function generatedTile(kind, rockScale, animalScale)
@@ -142,16 +179,74 @@ function World.new(width, height, seed, config)
             resourceDirty = true,
             buildDirty = true
         },
-        totals = { food = 0, wood = 0, stone = 0, iron = 0, animals = 0, farms = 0, paddocks = 0, mines = 0, houses = 0, warehouses = 0, shrines = 0 }
+        totals = { food = 0, wood = 0, stone = 0, iron = 0, gold = 0, animals = 0, farms = 0, paddocks = 0, mines = 0, houses = 0, warehouses = 0, shrines = 0 }
     }, World)
 
     self:generate(config)
     self:seedIronDeposits()
+    self:seedGoldDeposits()
     self:buildTerrainCaches()
     self:rebuildInfluenceCaches()
     self:markIndexDirty("all")
     self:recount()
     return self
+end
+
+function World:seedGoldDeposits()
+    local resources = self.config.resources or {}
+    local goldScale = resources.gold or 0.35
+    if goldScale <= 0 then
+        return
+    end
+    local deposits = math.max(2, math.floor((self.width * self.height) / 4200 * goldScale + 0.5))
+    for _ = 1, deposits do
+        self:spawnGoldDeposit()
+    end
+end
+
+function World:spawnGoldDeposit()
+    local bestX, bestY
+    for _ = 1, 140 do
+        local x = math.random(1, self.width)
+        local y = math.random(1, self.height)
+        local tile = self.tiles[y][x]
+        if tile.type == Resources.TILE.rock and (tile.maxGold or 0) <= 0 then
+            bestX, bestY = x, y
+            break
+        end
+    end
+    if not bestX then
+        for y = 1, self.height do
+            for x = 1, self.width do
+                local tile = self.tiles[y][x]
+                if tile.type == Resources.TILE.rock and (tile.maxGold or 0) <= 0 then
+                    bestX, bestY = x, y
+                    break
+                end
+            end
+            if bestX then
+                break
+            end
+        end
+    end
+    if not bestX then
+        return false
+    end
+
+    local radius = math.random(1, 2)
+    local placed = 0
+    for y = math.max(1, bestY - radius), math.min(self.height, bestY + radius) do
+        for x = math.max(1, bestX - radius), math.min(self.width, bestX + radius) do
+            local tile = self.tiles[y][x]
+            local center = x == bestX and y == bestY
+            if tile.type == Resources.TILE.rock and (center or math.random() < 0.38) then
+                tile.maxGold = math.max(tile.maxGold or 0, math.random(center and 4 or 2, center and 7 or 5))
+                tile.gold = math.max(tile.gold or 0, math.max(1, math.floor(tile.maxGold * (0.32 + math.random() * 0.34))))
+                placed = placed + 1
+            end
+        end
+    end
+    return placed > 0
 end
 
 function World:seedIronDeposits()
@@ -617,7 +712,7 @@ end
 
 function World:rebuildResourceIndex(tick)
     local sectorSize = self.index.sectorSize or World.INDEX_SECTOR_SIZE
-    local resources = { food = {}, water = {}, wood = {}, stone = {}, iron = {}, animals = {} }
+    local resources = { food = {}, water = {}, wood = {}, stone = {}, iron = {}, gold = {}, animals = {} }
 
     for y = 1, self.height do
         for x = 1, self.width do
@@ -636,6 +731,9 @@ function World:rebuildResourceIndex(tick)
             end
             if (tile.iron or 0) >= 2 then
                 addIndexed(resources.iron, x, y, tile, sectorSize)
+            end
+            if (tile.gold or 0) >= 1 then
+                addIndexed(resources.gold, x, y, tile, sectorSize)
             end
             if (tile.animals or 0) >= 1 then
                 addIndexed(resources.animals, x, y, tile, sectorSize)
@@ -755,7 +853,13 @@ end
 
 function World:nearestBuildSiteIndexed(sx, sy, kind, communityId, tick)
     self:ensureBuildSiteIndex(tick)
-    local radius = kind == "mine" and 14 or (kind == "house" and 18 or 10)
+    local radius = kind == "mine" and 32 or (kind == "house" and 18 or 10)
+    if kind == "farm" then
+        local expansionSite = nearestFarmExpansionSite(self, sx, sy, communityId)
+        if expansionSite then
+            return expansionSite
+        end
+    end
     return self:nearestIndexed(self.index.buildSites[kind], sx, sy, radius, function(entry)
         return fitsBuildCandidate(self, entry.x, entry.y, kind)
     end)
@@ -932,6 +1036,7 @@ function World:resourcePressureAround(x, y, radius)
     local wood = 0
     local stone = 0
     local iron = 0
+    local gold = 0
     local animals = 0
 
     for yy = math.max(1, y - radius), math.min(self.height, y + radius) do
@@ -941,6 +1046,7 @@ function World:resourcePressureAround(x, y, radius)
             wood = wood + (tile.wood or 0)
             stone = stone + (tile.stone or 0)
             iron = iron + (tile.iron or 0)
+            gold = gold + (tile.gold or 0)
             animals = animals + (tile.animals or 0)
             if tile.type == Resources.TILE.water then
                 water = water + 1
@@ -948,7 +1054,7 @@ function World:resourcePressureAround(x, y, radius)
         end
     end
 
-    return { food = food, water = water, wood = wood, stone = stone, iron = iron, animals = animals }
+    return { food = food, water = water, wood = wood, stone = stone, iron = iron, gold = gold, animals = animals }
 end
 
 function World:comfortAt(x, y)
@@ -1036,11 +1142,12 @@ function World:update(recountNow, growthSteps)
             local tile = self:get(building.x, building.y)
             if tile and tile.type == Resources.TILE.mine and (tile.mineReserve or 0) > 0 then
                 local resource = tile.mineResource or building.mineResource or "stone"
-                local maxKey = resource == "iron" and "maxIron" or "maxStone"
+                local maxKey = resource == "gold" and "maxGold" or (resource == "iron" and "maxIron" or "maxStone")
                 local visible = tile[resource] or 0
-                local maxVisible = tile[maxKey] or (resource == "iron" and 4 or 8)
+                local maxVisible = tile[maxKey] or (resource == "gold" and 2 or (resource == "iron" and 4 or 8))
                 if visible < maxVisible then
-                    local produced = math.min(tile.mineReserve, (resource == "iron" and 0.11 or 0.18) * growthSteps, maxVisible - visible)
+                    local rate = resource == "gold" and 0.045 or (resource == "iron" and 0.11 or 0.18)
+                    local produced = math.min(tile.mineReserve, rate * growthSteps, maxVisible - visible)
                     tile[resource] = visible + produced
                     tile.mineReserve = tile.mineReserve - produced
                 end
@@ -1053,7 +1160,7 @@ function World:update(recountNow, growthSteps)
 end
 
 function World:recount()
-    local totals = { food = 0, wood = 0, stone = 0, iron = 0, animals = 0, farms = 0, paddocks = 0, mines = 0, houses = 0, warehouses = 0, shrines = 0, ports = 0, paths = 0 }
+    local totals = { food = 0, wood = 0, stone = 0, iron = 0, gold = 0, animals = 0, farms = 0, paddocks = 0, mines = 0, houses = 0, warehouses = 0, shrines = 0, ports = 0, paths = 0 }
     for y = 1, self.height do
         for x = 1, self.width do
             local tile = self.tiles[y][x]
@@ -1061,6 +1168,7 @@ function World:recount()
             totals.wood = totals.wood + (tile.wood or 0)
             totals.stone = totals.stone + (tile.stone or 0)
             totals.iron = totals.iron + (tile.iron or 0)
+            totals.gold = totals.gold + (tile.gold or 0)
             totals.animals = totals.animals + (tile.animals or 0)
             if tile.type == Resources.TILE.farm then
                 totals.farms = totals.farms + 1
@@ -1085,254 +1193,6 @@ function World:recount()
         end
     end
     self.totals = totals
-end
-
-local function drawCommunityBand(community, px, py, w)
-    if community then
-        love.graphics.setColor(community.color)
-        love.graphics.rectangle("fill", px + 8, py + 52, w - 16, 4)
-    end
-end
-
-local function drawWarehouseBuilding(building, community, size)
-    local px = (building.x - 1) * size
-    local py = (building.y - 1) * size
-    local w = (building.width or 2) * size
-    local h = (building.height or 2) * size
-
-    if Sprites.drawLargeStructure("warehouse", px, py) then
-        drawCommunityBand(community, px, py, w)
-        return
-    end
-
-    love.graphics.setColor(0.18, 0.12, 0.08)
-    love.graphics.rectangle("fill", px + 5, py + 18, w - 10, h - 23)
-    love.graphics.setColor(0.45, 0.30, 0.18)
-    love.graphics.rectangle("fill", px + 9, py + 23, w - 18, h - 31)
-    love.graphics.setColor(0.30, 0.18, 0.10)
-    love.graphics.polygon("fill", px + 2, py + 20, px + w * 0.5, py + 4, px + w - 2, py + 20)
-    love.graphics.setColor(0.62, 0.42, 0.23)
-    love.graphics.polygon("fill", px + 8, py + 19, px + w * 0.5, py + 9, px + w - 8, py + 19)
-
-    love.graphics.setColor(0.23, 0.14, 0.08)
-    love.graphics.rectangle("fill", px + 25, py + 35, 14, 20)
-    love.graphics.setColor(0.68, 0.48, 0.27)
-    for i = 0, 3 do
-        love.graphics.line(px + 12 + i * 10, py + 27, px + 12 + i * 10, py + 49)
-    end
-    love.graphics.setColor(0.76, 0.58, 0.33)
-    love.graphics.rectangle("fill", px + 12, py + 42, 11, 9)
-    love.graphics.rectangle("fill", px + 42, py + 40, 10, 11)
-    love.graphics.rectangle("fill", px + 43, py + 28, 9, 8)
-    love.graphics.setColor(0.22, 0.13, 0.08, 0.85)
-    love.graphics.rectangle("line", px + 12, py + 42, 11, 9)
-    love.graphics.rectangle("line", px + 42, py + 40, 10, 11)
-    love.graphics.rectangle("line", px + 43, py + 28, 9, 8)
-
-    drawCommunityBand(community, px, py, w)
-end
-
-local function drawShrineBuilding(building, community, size)
-    local px = (building.x - 1) * size
-    local py = (building.y - 1) * size
-    local w = (building.width or 2) * size
-    local h = (building.height or 2) * size
-
-    if Sprites.drawLargeStructure("shrine", px, py) then
-        drawCommunityBand(community, px, py, w)
-        return
-    end
-
-    love.graphics.setColor(0.18, 0.17, 0.24)
-    love.graphics.rectangle("fill", px + 8, py + 47, w - 16, 10)
-    love.graphics.setColor(0.44, 0.42, 0.56)
-    love.graphics.rectangle("fill", px + 12, py + 39, w - 24, 8)
-    love.graphics.setColor(0.24, 0.22, 0.34)
-    love.graphics.polygon("fill", px + 5, py + 22, px + w * 0.5, py + 6, px + w - 5, py + 22)
-    love.graphics.setColor(0.66, 0.62, 0.82)
-    love.graphics.polygon("fill", px + 12, py + 21, px + w * 0.5, py + 11, px + w - 12, py + 21)
-
-    love.graphics.setColor(0.58, 0.56, 0.72)
-    for i = 0, 3 do
-        local cx = px + 16 + i * 11
-        love.graphics.rectangle("fill", cx, py + 24, 5, 23)
-        love.graphics.setColor(0.34, 0.32, 0.46)
-        love.graphics.rectangle("fill", cx - 2, py + 23, 9, 3)
-        love.graphics.rectangle("fill", cx - 2, py + 46, 9, 3)
-        love.graphics.setColor(0.58, 0.56, 0.72)
-    end
-
-    love.graphics.setColor(0.92, 0.84, 0.42, 0.9)
-    love.graphics.circle("fill", px + w * 0.5, py + 32, 6)
-    love.graphics.setColor(1.0, 0.94, 0.62, 0.35)
-    love.graphics.circle("fill", px + w * 0.5, py + 32, 12)
-    love.graphics.setColor(0.18, 0.16, 0.24)
-    love.graphics.rectangle("line", px + 8, py + 47, w - 16, 10)
-
-    drawCommunityBand(community, px, py, w)
-end
-
-function World:drawLargeBuildings(communities, minX, minY, maxX, maxY)
-    local size = World.TILE_SIZE
-    for _, building in ipairs(self.buildings) do
-        if building.active ~= false and (building.type == "warehouse" or building.type == "shrine") then
-            local bx2 = building.x + (building.width or 1) - 1
-            local by2 = building.y + (building.height or 1) - 1
-            if bx2 >= minX and building.x <= maxX and by2 >= minY and building.y <= maxY then
-                local community = building.communityId and communities and communities[building.communityId]
-                if building.type == "warehouse" then
-                    drawWarehouseBuilding(building, community, size)
-                else
-                    drawShrineBuilding(building, community, size)
-                end
-
-                if (building.health or 0) < (building.maxHealth or 1) then
-                    local px = (building.x - 1) * size
-                    local py = (building.y - 1) * size
-                    local w = (building.width or 2) * size
-                    local ratio = math.max(0, (building.health or 0) / (building.maxHealth or 1))
-                    love.graphics.setColor(0.18, 0.02, 0.02, 0.82)
-                    love.graphics.rectangle("fill", px + 8, py + 3, w - 16, 4)
-                    love.graphics.setColor(0.95, 0.18, 0.12, 0.92)
-                    love.graphics.rectangle("fill", px + 8, py + 3, (w - 16) * ratio, 4)
-                end
-            end
-        end
-    end
-    love.graphics.setLineWidth(1)
-end
-
-function World:draw(communities, claims, claimEdges, camera)
-    local size = World.TILE_SIZE
-    local minX, minY, maxX, maxY = 1, 1, self.width, self.height
-    local lowDetail = false
-    if camera and love and love.graphics then
-        local ww, wh = love.graphics.getDimensions()
-        local panelH = 146
-        local viewW = ww / camera.zoom
-        local viewH = (wh - panelH) / camera.zoom
-        minX = math.max(1, math.floor(camera.x / size) + 1)
-        minY = math.max(1, math.floor(camera.y / size) + 1)
-        maxX = math.min(self.width, math.ceil((camera.x + viewW) / size) + 1)
-        maxY = math.min(self.height, math.ceil((camera.y + viewH) / size) + 1)
-        lowDetail = camera.zoom < 0.34
-    end
-
-    for y = minY, maxY do
-        for x = minX, maxX do
-            local tile = self.tiles[y][x]
-            local color = Resources.colors[tile.type]
-            local px = (x - 1) * size
-            local py = (y - 1) * size
-            love.graphics.setColor(color)
-            love.graphics.rectangle("fill", px, py, size, size)
-
-            if not lowDetail then
-                if tile.type == Resources.TILE.forest and tile.wood > 4 then
-                    love.graphics.setColor(1, 1, 1)
-                    Sprites.drawResource("tree", px, py, 2)
-                elseif tile.type == Resources.TILE.forest then
-                    love.graphics.setColor(1, 1, 1)
-                    Sprites.drawResource("stump", px, py, 2)
-                elseif tile.type == Resources.TILE.rock then
-                    love.graphics.setColor(0.23, 0.23, 0.25)
-                    Sprites.drawResource(tile.stone > 3 and "rock" or "rubble", px, py, 2)
-                    if (tile.iron or 0) > 1 then
-                        Sprites.drawResource("iron", px + 8, py + 10, 1)
-                    end
-                elseif tile.type == Resources.TILE.mine then
-                    Sprites.drawBuilding((tile.mineResource or "stone") == "iron" and "mineIron" or "mineStone", px, py)
-                elseif tile.type == Resources.TILE.farm then
-                    Sprites.drawBuilding(tile.food > tile.maxFood * 0.45 and "farmFull" or "farmEmpty", px, py)
-                elseif tile.type == Resources.TILE.paddock then
-                    Sprites.drawBuilding("paddock", px, py)
-                elseif tile.type == Resources.TILE.path then
-                    love.graphics.setColor(0.62, 0.52, 0.34)
-                    love.graphics.rectangle("fill", px + 10, py + 10, 12, 12)
-                elseif tile.type == Resources.TILE.port then
-                    love.graphics.setColor(0.34, 0.23, 0.13)
-                    love.graphics.rectangle("fill", px + 5, py + 10, 22, 13)
-                    love.graphics.setColor(0.78, 0.66, 0.38)
-                    love.graphics.rectangle("fill", px + 9, py + 6, 14, 6)
-                elseif tile.type == Resources.TILE.house then
-                    Sprites.drawBuilding("house", px, py)
-                    local building = tile.building
-                    local community = building and building.active ~= false and building.communityId and communities and communities[building.communityId]
-                    if building and (building.abandonedTicks or 0) > 40 then
-                        love.graphics.setColor(1, 1, 1)
-                        Sprites.drawResource("abandoned", px, py, 2)
-                    end
-                    if community then
-                        love.graphics.setColor(community.color)
-                        love.graphics.rectangle("fill", px + 7, py + 24, 18, 3)
-                        love.graphics.rectangle("fill", px + 14, py + 14, 4, 8)
-                    end
-                elseif tile.type == Resources.TILE.warehouse or tile.type == Resources.TILE.shrine then
-                    -- 2x2 structures are drawn once in a building pass below.
-                elseif tile.food and tile.food > 7 and tile.type == Resources.TILE.grass then
-                    love.graphics.setColor(1, 1, 1)
-                    Sprites.drawResource("berries", px, py, 2)
-                elseif (tile.animals or 0) > 1 and (tile.type == Resources.TILE.grass or tile.type == Resources.TILE.forest) then
-                    Sprites.drawResource("animal", px + 8, py + 12, 1)
-                elseif tile.type == Resources.TILE.water then
-                    love.graphics.setColor(1, 1, 1)
-                    Sprites.drawResource("water", px, py, 2)
-                end
-
-                if tile.building and tile.building.active ~= false and tile.building.width == 1 and (tile.building.health or 0) < (tile.building.maxHealth or 1) then
-                    local ratio = math.max(0, (tile.building.health or 0) / (tile.building.maxHealth or 1))
-                    love.graphics.setColor(0.18, 0.02, 0.02, 0.82)
-                    love.graphics.rectangle("fill", px + 5, py + 4, 22, 3)
-                    love.graphics.setColor(0.95, 0.18, 0.12, 0.92)
-                    love.graphics.rectangle("fill", px + 5, py + 4, 22 * ratio, 3)
-                end
-            end
-        end
-    end
-
-    if not lowDetail then
-        self:drawLargeBuildings(communities, minX, minY, maxX, maxY)
-    end
-
-    if claims and communities then
-        for _, claim in pairs(claims) do
-            local x = claim.x
-            local y = claim.y
-            local community = communities[claim.communityId]
-            if community and x >= minX and x <= maxX and y >= minY and y <= maxY then
-                love.graphics.setColor(community.color[1], community.color[2], community.color[3], 0.14)
-                love.graphics.rectangle("fill", (x - 1) * size, (y - 1) * size, size, size)
-            end
-        end
-
-        love.graphics.setLineWidth(4)
-        local minPx = (minX - 1) * size
-        local minPy = (minY - 1) * size
-        local maxPx = maxX * size
-        local maxPy = maxY * size
-        for _, edge in ipairs(claimEdges or {}) do
-            local community = communities[edge.communityId]
-            if community
-                and math.max(edge.x1, edge.x2) >= minPx
-                and math.min(edge.x1, edge.x2) <= maxPx
-                and math.max(edge.y1, edge.y2) >= minPy
-                and math.min(edge.y1, edge.y2) <= maxPy then
-                love.graphics.setColor(community.color[1], community.color[2], community.color[3], 0.9)
-                love.graphics.line(edge.x1, edge.y1, edge.x2, edge.y2)
-            end
-        end
-        love.graphics.setLineWidth(1)
-    end
-
-    if not lowDetail and (not camera or camera.zoom >= 0.45) then
-        love.graphics.setColor(0, 0, 0, 0.18)
-        for x = minX - 1, maxX do
-            love.graphics.line(x * size, (minY - 1) * size, x * size, maxY * size)
-        end
-        for y = minY - 1, maxY do
-            love.graphics.line((minX - 1) * size, y * size, maxX * size, y * size)
-        end
-    end
 end
 
 return World

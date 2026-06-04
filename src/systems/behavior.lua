@@ -191,7 +191,7 @@ local function nearestEnemyBuilding(agent, sim, communityId)
                 local dx = building.x - agent.x
                 local dy = building.y - agent.y
                 local d = dx * dx + dy * dy
-                local value = building.type == "warehouse" and -20 or (building.type == "farm" and -8 or 0)
+                local value = building.isCastle and -42 or (building.type == "warehouse" and -26 or (building.type == "farm" and -8 or 0))
                 local border = agent.communityId and sim.borderConflict and sim:borderConflict(agent.communityId, building.communityId) or 0
                 if border > 0 then
                     value = value - math.min(30, border * 0.55)
@@ -323,7 +323,10 @@ function Behavior.choose(agent, sim)
     local hasSettlementCore = community and community.hasWarehouse and not foundingColony
     local needsSettlementCore = not hasSettlementCore
     local shouldJoinExisting = not community and not foundingColony and ((joinTarget and joinScore > -24) or (joinHouse and joinHouseD2 <= 144))
-    local wantsSettlement = needsSettlementCore or community.houses < math.ceil((community.members or 1) / 2) or community.farms + (community.paddocks or 0) < math.ceil((community.members or 1) / 7)
+    local wantsSettlement = needsSettlementCore
+        or community.houses < math.ceil((community.members or 1) / 2)
+        or community.farms + (community.paddocks or 0) < math.ceil((community.members or 1) / 8)
+        or (community.mines or 0) < ((community.members or 0) >= 10 and math.ceil((community.members or 0) / 20) or 0)
     local wantsGear = false
     local gatherResource = agent.inventory.wood < 52 and "wood" or "stone"
     local animalReserve = agent:availableResource("animals")
@@ -333,12 +336,14 @@ function Behavior.choose(agent, sim)
     local warehouseMissingStone = math.max(0, (warehouseCost.stone or 0) - agent:availableResource("stone"))
     if needsSettlementCore then
         gatherResource = warehouseMissingStone > 0 and "stone" or "wood"
+    elseif community and (community.store.gold or 0) < math.max(2, members * 0.08) and cachedResourceAt(sim, rx, ry, "gold", 42) then
+        gatherResource = "gold"
     elseif wantsGear and (agent:availableResource("iron") < 16 or (agent.inventory.iron or 0) < 8) then
         gatherResource = "iron"
     elseif community and needsHerd and animalReserve < 6 then
         gatherResource = "animals"
     end
-    scores.gather = 24 + math.max(0, 52 - agent.inventory.wood) * 0.48 + math.max(0, 34 - agent.inventory.stone) * 0.55 + math.max(0, 14 - (agent.inventory.iron or 0)) * (wantsGear and 1.4 or 0.25) + math.max(0, 6 - animalReserve) * (needsHerd and 2.4 or 0.35) + (wantsSettlement and 14 or 0) + (needsSettlementCore and (warehouseMissingWood * 0.9 + warehouseMissingStone * 1.35 + 42) or 0)
+    scores.gather = 24 + math.max(0, 52 - agent.inventory.wood) * 0.48 + math.max(0, 34 - agent.inventory.stone) * 0.55 + math.max(0, 14 - (agent.inventory.iron or 0)) * (wantsGear and 1.4 or 0.25) + math.max(0, 4 - (agent.inventory.gold or 0)) * (gatherResource == "gold" and 4.2 or 0.18) + math.max(0, 6 - animalReserve) * (needsHerd and 2.4 or 0.35) + (wantsSettlement and 14 or 0) + (needsSettlementCore and (warehouseMissingWood * 0.9 + warehouseMissingStone * 1.35 + 42) or 0)
     targets.gather = scores.gather > 30 and cachedResourceAt(sim, rx, ry, gatherResource, 26) or nil
     if agent.hunger > 78 or agent.thirst > 78 or agent.energy < 22 then
         scores.gather = scores.gather * 0.55
@@ -351,27 +356,36 @@ function Behavior.choose(agent, sim)
     local foreignPressure = foreignSettlementPressure(agent, sim, sx, sy)
     local shrine = agent.communityId and sim:nearestBuilding(agent.x, agent.y, "shrine", agent.communityId) or nil
     local housingNeed = community and math.max(0, community.members - community.houses * 2) or (agent.homeId and 0 or 2)
-    local minimumFarms = community and ((community.members or 0) >= 10 and math.ceil((community.members or 0) / 14) or 0) or 0
-    local minimumPaddocks = community and ((community.members or 0) >= 14 and math.ceil((community.members or 0) / 18) or 0) or 0
-    local farmNeed = community and math.max(0, community.members - math.floor(localFoodValue / 11) - community.farms * 7, minimumFarms - community.farms) or (poorForaging and 6 or 0)
-    local paddockNeed = community and math.max(0, community.members - (community.paddocks or 0) * 8, minimumPaddocks - (community.paddocks or 0)) or 5
-    local miningNeed = math.max(0, 24 - agent:availableResource("stone")) + math.max(0, 10 - agent:availableResource("iron")) * (wantsGear and 2.2 or 0.8)
+    local minimumFarms = community and ((community.members or 0) >= 6 and math.ceil((community.members or 0) / 12) or 0) or 0
+    local minimumPaddocks = community and ((community.members or 0) >= 10 and math.ceil((community.members or 0) / 18) or 0) or 0
+    local minimumMines = community and ((community.members or 0) >= 8 and math.ceil((community.members or 0) / 18) or 0) or 0
+    local farmNeed = community and math.max(0, math.ceil((community.members or 0) / 12) - community.farms, community.members - math.floor(localFoodValue / 10) - community.farms * 10, minimumFarms - community.farms) or (poorForaging and 6 or 0)
+    local paddockNeed = community and math.max(0, math.ceil((community.members or 0) / 18) - (community.paddocks or 0), community.members - (community.paddocks or 0) * 14, minimumPaddocks - (community.paddocks or 0)) or 5
+    local infrastructureDemand = community and ((community.houses or 0) * 0.8 + (community.farms or 0) * 0.55 + (community.warehouses or 0) * 2 + members * 0.12) or 0
+    local miningNeed = math.max(0, 30 + infrastructureDemand - agent:availableResource("stone"))
+        + math.max(0, 10 - agent:availableResource("iron")) * (wantsGear and 2.2 or 0.9)
+        + math.max(0, 2 - agent:availableResource("gold")) * 1.4
+        + math.max(0, minimumMines - (community and (community.mines or 0) or 0)) * 18
+    local productionDebt = math.max(0, farmNeed) * 0.95
+        + math.max(0, paddockNeed) * 0.8
+        + math.max(0, minimumMines - (community and (community.mines or 0) or 0)) * 1.4
 
-    local mineLimit = community and (math.ceil(members / 10) + (wantsGear and 3 or 1)) or 0
+    local mineLimit = community and (math.ceil(members / 9) + (wantsGear and 3 or 1)) or 0
     local canBuildHouse = hasSettlementCore and Building.canAfford(agent, "house", nearby)
     local canBuildFarm = hasSettlementCore and (farmNeed > 0 or scarcity > 4 or poorForaging) and Building.canAfford(agent, "farm", nearby)
     local canBuildPaddock = hasSettlementCore and (paddockNeed > 0 or scarcity > 3) and Building.canAfford(agent, "paddock", nearby)
-    local canBuildMine = hasSettlementCore and ((community.mines or 0) < mineLimit) and (miningNeed > 0 or wantsGear) and Building.canAfford(agent, "mine", nearby)
+    local canBuildMine = hasSettlementCore and ((community.mines or 0) < mineLimit) and (miningNeed > 0 or wantsGear or (community.mines or 0) < minimumMines) and Building.canAfford(agent, "mine", nearby)
     local canBuildWarehouse = (((community and not community.hasWarehouse) or not community) or foundingColony)
         and not shouldJoinExisting
         and Building.canAfford(agent, "warehouse", nearby)
     local canBuildShrine = community and not community.hasShrine and Building.canAfford(agent, "shrine", nearby)
 
     local comfortDeficit = homeless and 42 or math.max(0, 18 - world:comfortAt(agent.x, agent.y)) * 0.4
-    local houseScore = canBuildHouse and (agent.stress * 0.26 + #nearby * 1.9 + (agent.communityId and 38 or 28) + housingNeed * 5.5 + (homeless and 82 or -18) + comfortDeficit - foreignPressure * 3) or -1
-    local farmScore = canBuildFarm and (agent.hunger * 0.16 + scarcity * 5 + (agent.communityId and 26 or 18) + farmNeed * 2.2 + (poorForaging and 38 or 0) - (richForaging and 34 or 0)) or -1
-    local paddockScore = canBuildPaddock and (34 + scarcity * 4 + paddockNeed * 2.4 + math.max(0, 8 - animalReserve) * 1.5) or -1
-    local mineScore = canBuildMine and (28 + miningNeed * 1.4 + (wantsGear and 30 or 0)) or -1
+    local houseInfrastructurePenalty = community and (community.houses or 0) >= math.ceil(members / 2) and productionDebt * 6.5 or productionDebt * 2.2
+    local houseScore = canBuildHouse and (agent.stress * 0.22 + #nearby * 1.4 + (agent.communityId and 31 or 24) + housingNeed * 4.4 + (homeless and 58 or -20) + comfortDeficit - foreignPressure * 3 - houseInfrastructurePenalty) or -1
+    local farmScore = canBuildFarm and (agent.hunger * 0.18 + scarcity * 6.2 + (agent.communityId and 34 or 22) + farmNeed * 5.4 + (poorForaging and 42 or 0) - (richForaging and 18 or 0)) or -1
+    local paddockScore = canBuildPaddock and (38 + scarcity * 4.4 + paddockNeed * 4.8 + math.max(0, 8 - animalReserve) * 1.8) or -1
+    local mineScore = canBuildMine and (34 + miningNeed * 2.0 + math.max(0, minimumMines - (community.mines or 0)) * 28 + (wantsGear and 30 or 0)) or -1
     local warehouseScore = canBuildWarehouse and ((foundingColony and 230 or (community and 88 or 172)) + (community and community.members or (#nearby + 1)) * 2.2 + prosperity * 0.35 + warehouseMissingWood * 0.7 + warehouseMissingStone * 1.1) or -1
     local shrineScore = canBuildShrine and (32 + math.max(0, 70 - (community.avgSpirituality or 100)) * 1.1 + community.members * 0.9) or -1
 
@@ -388,6 +402,10 @@ function Behavior.choose(agent, sim)
     scores.buildMine = mineSite and mineScore or -1
     scores.buildWarehouse = warehouseSite and warehouseScore or -1
     scores.buildShrine = shrineSite and shrineScore or -1
+    local upgradeTarget = community and sim.nearestUpgradeableBuilding and sim:nearestUpgradeableBuilding(agent, community) or nil
+    local canUpgrade = upgradeTarget and hasSettlementCore and Building.canUpgrade(agent, upgradeTarget, nearby)
+    local upgradePressure = community and ((community.avgProsperity or 0) * 0.32 + math.max(0, members - (community.houses or 0) * 2) * 2.6 + (community.avgArmament or 0) * 8) or 0
+    scores.upgradeBuilding = canUpgrade and (30 + upgradePressure + ((upgradeTarget.type == "warehouse" or upgradeTarget.type == "house") and 22 or 0) + ((upgradeTarget.level or 1) == 1 and 10 or 0)) or -1
     scores.worship = shrine and (math.max(0, 72 - (agent.spirituality or 100)) * 1.7 + agent.stress * 0.22) or -1
     targets.buildHouse = houseSite
     targets.buildFarm = farmSite
@@ -395,9 +413,10 @@ function Behavior.choose(agent, sim)
     targets.buildMine = mineSite
     targets.buildWarehouse = warehouseSite
     targets.buildShrine = shrineSite
+    targets.upgradeBuilding = upgradeTarget
     targets.worship = shrine
 
-    local inventoryLoad = (agent.inventory.food or 0) + (agent.inventory.wood or 0) + (agent.inventory.stone or 0) + (agent.inventory.iron or 0) + (agent.inventory.animals or 0)
+    local inventoryLoad = (agent.inventory.food or 0) + (agent.inventory.wood or 0) + (agent.inventory.stone or 0) + (agent.inventory.iron or 0) + (agent.inventory.gold or 0) + (agent.inventory.animals or 0)
     local depotScore = -1
     local depotTarget = nil
 
@@ -412,6 +431,7 @@ function Behavior.choose(agent, sim)
         local materialLoad = (agent.inventory.wood or 0)
             + (agent.inventory.stone or 0)
             + (agent.inventory.iron or 0)
+            + (agent.inventory.gold or 0)
             + (agent.inventory.animals or 0)
         setWarehouseNeed(72 + inventoryLoad * 3.2 + materialLoad * 4.8, nil, false)
     end
@@ -466,6 +486,14 @@ function Behavior.choose(agent, sim)
             setWarehouseNeed(92 + paddockTotal * 2.1, paddockCost, false)
         end
 
+        if upgradeTarget then
+            local upgradeCost = Building.upgradeCost(upgradeTarget)
+            local upgradeMissing, upgradeTotal = missingFromInventory(upgradeCost)
+            if upgradeTotal > 0 and storeCovers(upgradeMissing) then
+                setWarehouseNeed(78 + upgradeTotal * 2.0, upgradeCost, false)
+            end
+        end
+
         if wantsGear then
             local gearMissing = {}
             local gearCost = {}
@@ -499,7 +527,9 @@ function Behavior.choose(agent, sim)
         socialTarget = nearby[math.random(1, #nearby)]
         bond = socialTrust(agent, socialTarget)
     end
-    scores.socialize = socialTarget and (agent.socialNeed * 0.72 + math.max(0, socialTrust(agent, socialTarget)) * 0.28 + communitySupport * 1.3 - agent.stress * 0.1) or -1
+    local ownSymptoms = agent.diseaseSymptomLevel and agent:diseaseSymptomLevel() or 0
+    local targetSymptoms = socialTarget and socialTarget.diseaseSymptomLevel and socialTarget:diseaseSymptomLevel() or 0
+    scores.socialize = socialTarget and ((agent.socialNeed * 0.72 + math.max(0, socialTrust(agent, socialTarget)) * 0.28 + communitySupport * 1.3 - agent.stress * 0.1) * (1 - ownSymptoms * 0.78) - targetSymptoms * 32) or -1
     targets.socialize = socialTarget
 
     scores.formCommunity = (not agent.communityId and (joinTarget or joinHouse)) and (78 + math.max(0, joinScore) * 0.45 + trustedNear * 9 + #nearby * 2) or -1
@@ -524,11 +554,12 @@ function Behavior.choose(agent, sim)
     local settlementResources = cachedResourcePressure(sim, rx, ry, 9)
     local storedFood = community and ((community.store.food or 0) + (community.store.animals or 0) * 1.8) or 0
     local reproductionFood = settlementResources.food + settlementResources.animals * 1.6 + storedFood
-    local resourcesReady = reproductionFood > 42 and settlementResources.water > 0
+    local productionReady = not community or members < 10 or (community.farms or 0) + (community.paddocks or 0) > 0
+    local resourcesReady = reproductionFood > (46 + productionDebt * 2.2) and settlementResources.water > 0 and productionReady
     local fertilityReadiness = math.min(agent.fertility or 0, mate and mate.fertility or 0)
     local stabilityBonus = (selfStable and 30 or 0) + (partnerStable and 22 or 0)
     local foodReserveBonus = clamp((reproductionFood - 42) / 4, 0, 22)
-    scores.reproduce = fertile and partnerReady and hasFamilyHome and resourcesReady and (fertilityReadiness * 0.82 + mateTrust * 0.42 + localResources.food * 0.05 + localResources.animals * 0.10 + communitySupport * 0.9 + prosperity * 0.30 + stabilityBonus + foodReserveBonus) or -1
+    scores.reproduce = fertile and partnerReady and hasFamilyHome and resourcesReady and (fertilityReadiness * 0.74 + mateTrust * 0.36 + localResources.food * 0.035 + localResources.animals * 0.08 + communitySupport * 0.72 + prosperity * 0.24 + stabilityBonus + foodReserveBonus - productionDebt * 8.5) or -1
     targets.reproduce = mate
 
     local housingShortage = community and community.members > community.houses * 2 + community.farms * 3 + (community.paddocks or 0) * 2
@@ -586,13 +617,14 @@ function Behavior.choose(agent, sim)
         scores.searchWater = scores.searchWater + math.max(0, agent.thirst - 35) * 1.2 + 28
         scores.rest = scores.rest + math.max(0, 55 - agent.energy) * 0.9 + math.max(0, agent.stress - 35) * 0.8
         scores.help = scores.help + 10
-        scores.gather = scores.gather * 0.72
-        scores.buildHouse = scores.buildHouse > 0 and scores.buildHouse * 0.65 or scores.buildHouse
-        scores.buildFarm = scores.buildFarm > 0 and scores.buildFarm * 0.65 or scores.buildFarm
-        scores.buildPaddock = scores.buildPaddock > 0 and scores.buildPaddock * 0.65 or scores.buildPaddock
-        scores.buildMine = scores.buildMine > 0 and scores.buildMine * 0.7 or scores.buildMine
+        scores.gather = scores.gather * 0.78
+        scores.buildHouse = scores.buildHouse > 0 and scores.buildHouse * (productionDebt > 2 and 0.48 or 0.72) or scores.buildHouse
+        scores.buildFarm = scores.buildFarm > 0 and scores.buildFarm + 30 + farmNeed * 2 or scores.buildFarm
+        scores.buildPaddock = scores.buildPaddock > 0 and scores.buildPaddock + 22 + paddockNeed * 1.5 or scores.buildPaddock
+        scores.buildMine = scores.buildMine > 0 and scores.buildMine + 20 or scores.buildMine
         scores.buildWarehouse = scores.buildWarehouse > 0 and (needsSettlementCore and scores.buildWarehouse + 82 or scores.buildWarehouse * 0.45) or scores.buildWarehouse
         scores.buildShrine = scores.buildShrine > 0 and scores.buildShrine * 0.7 or scores.buildShrine
+        scores.upgradeBuilding = scores.upgradeBuilding > 0 and scores.upgradeBuilding * 0.35 or scores.upgradeBuilding
         scores.worship = scores.worship > 0 and scores.worship + 38 or scores.worship
         scores.craftGear = scores.craftGear > 0 and scores.craftGear * 0.35 or scores.craftGear
         scores.attackBuilding = -1
@@ -600,22 +632,24 @@ function Behavior.choose(agent, sim)
     elseif prosperity <= 60 then
         scores.gather = scores.gather + 22 + math.max(0, 10 - agent.inventory.food) * 2.2
         scores.searchFood = scores.searchFood + math.max(0, 8 - agent.inventory.food) * 2.4
-        scores.buildHouse = scores.buildHouse > 0 and scores.buildHouse + (agent.homeId and -8 or 10) or scores.buildHouse
-        scores.buildFarm = scores.buildFarm > 0 and scores.buildFarm + scarcity * 2 or scores.buildFarm
-        scores.buildPaddock = scores.buildPaddock > 0 and scores.buildPaddock + scarcity * 2 or scores.buildPaddock
-        scores.buildMine = scores.buildMine > 0 and scores.buildMine + 12 or scores.buildMine
+        scores.buildHouse = scores.buildHouse > 0 and scores.buildHouse + (agent.homeId and -10 or 4) - productionDebt * 2 or scores.buildHouse
+        scores.buildFarm = scores.buildFarm > 0 and scores.buildFarm + scarcity * 2.4 + farmNeed * 1.8 or scores.buildFarm
+        scores.buildPaddock = scores.buildPaddock > 0 and scores.buildPaddock + scarcity * 2.2 + paddockNeed * 1.5 or scores.buildPaddock
+        scores.buildMine = scores.buildMine > 0 and scores.buildMine + 16 or scores.buildMine
         scores.buildWarehouse = scores.buildWarehouse > 0 and scores.buildWarehouse + 8 or scores.buildWarehouse
         scores.buildShrine = scores.buildShrine > 0 and scores.buildShrine + math.max(0, 55 - (agent.spirituality or 100)) * 0.9 or scores.buildShrine
+        scores.upgradeBuilding = scores.upgradeBuilding > 0 and scores.upgradeBuilding + 8 or scores.upgradeBuilding
         scores.worship = scores.worship > 0 and scores.worship + 12 or scores.worship
         scores.craftGear = scores.craftGear > 0 and scores.craftGear + (wantsGear and 32 or 0) or scores.craftGear
     else
         scores.gather = scores.gather + 12 + math.max(0, 22 - agent.inventory.food) * 1.2
-        scores.buildHouse = scores.buildHouse > 0 and scores.buildHouse + housingNeed * 2 + 12 or scores.buildHouse
-        scores.buildFarm = scores.buildFarm > 0 and scores.buildFarm + 14 + (community and community.prosperityBonus or 0) * 0.25 or scores.buildFarm
-        scores.buildPaddock = scores.buildPaddock > 0 and scores.buildPaddock + 14 + (community and community.prosperityBonus or 0) * 0.22 or scores.buildPaddock
-        scores.buildMine = scores.buildMine > 0 and scores.buildMine + 10 or scores.buildMine
+        scores.buildHouse = scores.buildHouse > 0 and scores.buildHouse + housingNeed * 1.4 + 8 - productionDebt * 1.5 or scores.buildHouse
+        scores.buildFarm = scores.buildFarm > 0 and scores.buildFarm + 18 + farmNeed * 1.4 + (community and community.prosperityBonus or 0) * 0.25 or scores.buildFarm
+        scores.buildPaddock = scores.buildPaddock > 0 and scores.buildPaddock + 18 + paddockNeed * 1.2 + (community and community.prosperityBonus or 0) * 0.22 or scores.buildPaddock
+        scores.buildMine = scores.buildMine > 0 and scores.buildMine + 14 or scores.buildMine
         scores.buildWarehouse = scores.buildWarehouse > 0 and scores.buildWarehouse + 16 or scores.buildWarehouse
         scores.buildShrine = scores.buildShrine > 0 and scores.buildShrine + 10 or scores.buildShrine
+        scores.upgradeBuilding = scores.upgradeBuilding > 0 and scores.upgradeBuilding + 18 or scores.upgradeBuilding
         scores.craftGear = scores.craftGear > 0 and scores.craftGear + (wantsGear and 40 or 6) or scores.craftGear
         scores.reproduce = scores.reproduce > 0 and scores.reproduce + 18 or scores.reproduce
     end
@@ -632,6 +666,7 @@ function Behavior.choose(agent, sim)
             scores.buildMine = scores.buildMine > 0 and scores.buildMine * 0.55 or scores.buildMine
             scores.buildWarehouse = scores.buildWarehouse > 0 and scores.buildWarehouse * 0.55 or scores.buildWarehouse
             scores.buildShrine = scores.buildShrine > 0 and scores.buildShrine * 0.55 or scores.buildShrine
+            scores.upgradeBuilding = scores.upgradeBuilding > 0 and scores.upgradeBuilding * 0.55 or scores.upgradeBuilding
             scores.reproduce = scores.reproduce > 0 and scores.reproduce * 0.35 or scores.reproduce
             scores.attack = -1
             scores.attackBuilding = -1
@@ -735,9 +770,10 @@ function Behavior.choose(agent, sim)
         local houseCost = Building.cost("house")
         local missingWood = math.max(0, (houseCost.wood or 0) - agent:availableResource("wood"))
         local missingStone = math.max(0, (houseCost.stone or 0) - agent:availableResource("stone"))
+        local shelterUrgency = (housingNeed > 0 and members < 12) or agent.stress > 70
         scores.rest = -1
         scores.reproduce = -1
-        scores.buildHouse = scores.buildHouse > 0 and scores.buildHouse + 120 or scores.buildHouse
+        scores.buildHouse = scores.buildHouse > 0 and scores.buildHouse + (shelterUrgency and 108 or 48) - productionDebt * 4.5 or scores.buildHouse
         scores.gather = scores.gather + 34 + missingWood * 0.9 + missingStone * 1.2
     end
 
@@ -749,13 +785,14 @@ function Behavior.choose(agent, sim)
         scores.buildPaddock = -1
         scores.buildMine = -1
         scores.buildShrine = -1
+        scores.upgradeBuilding = -1
         scores.reproduce = -1
         scores.craftGear = -1
     end
 
     if richForaging then
         scores.searchFood = scores.searchFood + 14
-        scores.buildFarm = scores.buildFarm > 0 and scores.buildFarm * 0.45 or scores.buildFarm
+        scores.buildFarm = scores.buildFarm > 0 and scores.buildFarm * (farmNeed > 0 and 0.82 or 0.58) or scores.buildFarm
     elseif poorForaging then
         scores.buildFarm = scores.buildFarm > 0 and scores.buildFarm + 44 or scores.buildFarm
     end
@@ -789,6 +826,7 @@ function Behavior.choose(agent, sim)
         scalePositive("buildMine", projectFactor)
         scalePositive("buildWarehouse", needsSettlementCore and (1 - survivalDominance * 0.10) or projectFactor)
         scalePositive("buildShrine", projectFactor)
+        scalePositive("upgradeBuilding", projectFactor)
         scalePositive("craftGear", projectFactor)
         scalePositive("socialize", 1 - survivalDominance * 0.28)
         scalePositive("reproduce", 1 - survivalDominance * 0.68)
@@ -840,6 +878,10 @@ function Behavior.choose(agent, sim)
         end
     end
 
+    if agent.applyRoleBias then
+        agent:applyRoleBias(scores)
+    end
+
     local bestAction = "rest"
     local bestScore = scores.rest
     for action, score in pairs(scores) do
@@ -858,6 +900,34 @@ function Behavior.choose(agent, sim)
         trustedNear = trustedNear,
         sameCommunity = sameCommunity
     }, bestAction)
+
+    local survivalLock = agent.hunger > 82 or agent.thirst > 82 or agent.energy < 18
+    if not survivalLock and community and hasSettlementCore then
+        local chosenScore = scores[bestAction] or -1
+        local function canOverride(action, ratio)
+            return scores[action] and scores[action] > 0 and targets[action] and scores[action] >= math.max(18, chosenScore * ratio)
+        end
+
+        if members >= 12 and (community.mines or 0) < math.max(1, minimumMines) and canOverride("buildMine", 0.58) then
+            bestAction = "buildMine"
+        elseif members >= 10 and (community.paddocks or 0) < math.max(1, minimumPaddocks) and paddockNeed > 0 and canOverride("buildPaddock", 0.56) then
+            bestAction = "buildPaddock"
+        elseif farmNeed > 0 and (community.farms or 0) < math.max(1, minimumFarms) and canOverride("buildFarm", 0.62) then
+            bestAction = "buildFarm"
+        elseif members >= 18 and not community.hasShrine and (community.avgSpirituality or 100) < 72 and canOverride("buildShrine", 0.62) then
+            bestAction = "buildShrine"
+        elseif members >= 24 and (community.avgProsperity or 0) > 56 and canOverride("upgradeBuilding", 0.68) then
+            bestAction = "upgradeBuilding"
+        elseif productionDebt > members * 0.35 and bestAction == "reproduce" then
+            if canOverride("buildFarm", 0.45) then
+                bestAction = "buildFarm"
+            elseif canOverride("buildPaddock", 0.45) then
+                bestAction = "buildPaddock"
+            elseif canOverride("buildMine", 0.45) then
+                bestAction = "buildMine"
+            end
+        end
+    end
 
     return bestAction, targets[bestAction], {
         scarcity = scarcity,

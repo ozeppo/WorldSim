@@ -38,25 +38,29 @@ Resources.colors = {
     shrine = { 0.34, 0.32, 0.42 }
 }
 
+local function capacity(food, wood, stone, iron, animals, gold)
+    return { food = food, wood = wood, stone = stone, iron = iron, animals = animals, gold = gold or 0 }
+end
+
 function Resources.tileCapacity(kind)
     if kind == "forest" then
-        return { food = 7, wood = 14, stone = 0, iron = 0, animals = 4 }
+        return capacity(7, 14, 0, 0, 4)
     elseif kind == "rock" then
-        return { food = 0, wood = 0, stone = 10, iron = 0, animals = 0 }
+        return capacity(0, 0, 10, 0, 0)
     elseif kind == "farm" then
-        return { food = 54, wood = 0, stone = 0, iron = 0, animals = 0 }
+        return capacity(54, 0, 0, 0, 0)
     elseif kind == "paddock" then
-        return { food = 3, wood = 0, stone = 0, iron = 0, animals = 12 }
+        return capacity(3, 0, 0, 0, 12)
     elseif kind == "grass" then
-        return { food = 1, wood = 0, stone = 0, iron = 0, animals = 3 }
+        return capacity(1, 0, 0, 0, 3)
     elseif kind == "sand" then
-        return { food = 0, wood = 0, stone = 0, iron = 0, animals = 0 }
+        return capacity(0, 0, 0, 0, 0)
     elseif kind == "snow" then
-        return { food = 0, wood = 0, stone = 0, iron = 0, animals = 0 }
+        return capacity(0, 0, 0, 0, 0)
     elseif kind == "shallowWater" or kind == "ocean" then
-        return { food = 0, wood = 0, stone = 0, iron = 0, animals = 0 }
+        return capacity(0, 0, 0, 0, 0)
     end
-    return { food = 0, wood = 0, stone = 0, iron = 0, animals = 0 }
+    return capacity(0, 0, 0, 0, 0)
 end
 
 function Resources.makeTile(kind)
@@ -67,11 +71,13 @@ function Resources.makeTile(kind)
         wood = math.floor(cap.wood * (0.20 + math.random() * 0.45)),
         stone = math.floor(cap.stone * (0.20 + math.random() * 0.45)),
         iron = math.floor(cap.iron * (0.20 + math.random() * 0.45)),
+        gold = math.floor((cap.gold or 0) * (0.20 + math.random() * 0.45)),
         animals = cap.animals > 0 and (math.random() < 0.24 and 1 or 0) or 0,
         maxFood = cap.food,
         maxWood = cap.wood,
         maxStone = cap.stone,
         maxIron = cap.iron,
+        maxGold = cap.gold or 0,
         maxAnimals = cap.animals,
         building = nil
     }

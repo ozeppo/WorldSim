@@ -149,6 +149,12 @@ local function worstNationRelation(sim, nation)
             targetNationId = otherId
         end
     end
+    for otherId in pairs(nation.wars or {}) do
+        if sim.nations[otherId] and -85 < worst then
+            worst = -85
+            targetNationId = otherId
+        end
+    end
     return targetNationId, worst
 end
 
@@ -225,6 +231,7 @@ local function settlementDecisionState(community)
             wood = store.wood or 0,
             stone = store.stone or 0,
             iron = store.iron or 0,
+            gold = store.gold or 0,
             animals = store.animals or 0
         },
         relations = {}
@@ -239,6 +246,7 @@ local function nationFeatures(agent, sim, nation, data)
         + (agent.inventory.wood or 0)
         + (agent.inventory.stone or 0)
         + (agent.inventory.iron or 0)
+        + (agent.inventory.gold or 0)
         + (agent.inventory.animals or 0)
     local claims = nation.claims or 0
     if nation.localSettlement and nation.settlements and nation.settlements[1] then
@@ -264,9 +272,9 @@ local function nationFeatures(agent, sim, nation, data)
         norm(members, 120),
         norm(#(nation.settlements or {}), 12),
         clamp(math.max(0, members - houses * 2) / members, 0, 1),
-        clamp(math.max(0, members - farms * 7) / members, 0, 1),
-        clamp(math.max(0, members - paddocks * 8) / members, 0, 1),
-        clamp(math.max(0, math.ceil(members / 10) - mines) / math.max(1, math.ceil(members / 10)), 0, 1),
+        clamp(math.max(0, members - farms * 12) / members, 0, 1),
+        clamp(math.max(0, members - paddocks * 16) / members, 0, 1),
+        clamp(math.max(0, math.ceil(members / 16) - mines) / math.max(1, math.ceil(members / 16)), 0, 1),
         (community and community.hasShrine) and 0 or norm(math.max(0, 72 - (nation.avgSpirituality or 100)), 72),
         norm(nation.avgProsperity or 0, 100),
         norm(nation.avgSpirituality or 100, 100),
@@ -292,6 +300,7 @@ local function validTasks(agent, sim, nation, data)
         + (agent.inventory.wood or 0)
         + (agent.inventory.stone or 0)
         + (agent.inventory.iron or 0)
+        + (agent.inventory.gold or 0)
         + (agent.inventory.animals or 0)
 
     for _, task in ipairs(TASKS) do
@@ -384,16 +393,16 @@ local function heuristicLogits(agent, sim, nation, features)
         stockpileFood = farmShortage * 0.75 + localFood * 0.10,
         stockpileWood = expansionNeed * 0.38 + localWood * 0.16,
         stockpileStone = expansionNeed * 0.34 + localStone * 0.16,
-        buildHouse = housingShortage * 4.1 + prosperity * 1.0 + expansionNeed * 0.55,
-        buildFarm = farmShortage * 3.8 + localFood * 0.12,
-        buildPaddock = paddockShortage * 2.1 + localAnimals,
-        buildMine = mineShortage * 1.8 + localIron * 1.7,
+        buildHouse = housingShortage * 2.7 + prosperity * 0.55 + expansionNeed * 0.28 - farmShortage * 1.2 - mineShortage * 0.8,
+        buildFarm = farmShortage * 5.4 + localFood * 0.12,
+        buildPaddock = paddockShortage * 3.4 + localAnimals * 1.15,
+        buildMine = mineShortage * 3.8 + localIron * 1.55,
         buildShrine = shrineNeed * 2.5,
         craftGear = enemyPressure * 1.6 + (1 - armament) * 1.1 + localIron * 0.45,
         raid = enemyPressure * 2.3 + armament * 1.1,
         attackBuilding = enemyPressure * 2.1 + armament,
         explore = prosperity * 1.25 + totalClaims * 0.65 + claimDensity * 0.45,
-        reproduce = prosperity * 2.3 + (1 - housingShortage) * 1.25 + claimsPerMember * 0.25,
+        reproduce = prosperity * 1.35 + (1 - housingShortage) * 0.75 + claimsPerMember * 0.16 - farmShortage * 1.8 - mineShortage * 0.8,
         deposit = load * 3.4
     }
 
@@ -426,13 +435,13 @@ local function desiredTaskShare(task, nation, features)
     elseif task == "stockpileStone" then
         return 0.02 + expansionNeed * 0.05
     elseif task == "buildHouse" then
-        return 0.12 + housingShortage * 0.34 + expansionNeed * 0.06
+        return 0.08 + housingShortage * 0.26 + expansionNeed * 0.03
     elseif task == "buildFarm" then
-        return 0.09 + farmShortage * 0.30
+        return 0.13 + farmShortage * 0.42
     elseif task == "buildPaddock" then
-        return 0.05 + paddockShortage * 0.20
+        return 0.08 + paddockShortage * 0.30
     elseif task == "buildMine" then
-        return 0.04 + mineShortage * 0.18 + localIron * 0.06
+        return 0.08 + mineShortage * 0.30 + localIron * 0.05
     elseif task == "buildShrine" then
         return 0.02 + shrineNeed * 0.20
     elseif task == "craftGear" then
@@ -444,7 +453,10 @@ local function desiredTaskShare(task, nation, features)
     elseif task == "explore" then
         return prosperity > 0.62 and expansionNeed < 0.32 and 0.08 + prosperity * 0.10 or 0.01
     elseif task == "reproduce" then
-        return 0.12 + prosperity * 0.18 + (1 - housingShortage) * 0.12
+        if farmShortage > 0.12 or mineShortage > 0.28 then
+            return 0.035 + prosperity * 0.04
+        end
+        return 0.06 + prosperity * 0.10 + (1 - housingShortage) * 0.05
     end
     return 0.06
 end
@@ -474,12 +486,55 @@ local function assignmentAdjustment(task, nation, features, counts)
 end
 
 local function chooseTask(agent, sim, nation, logits, valid, features, counts)
+    local housingShortage = features[7] or 0
+    local farmShortage = features[8] or 0
+    local paddockShortage = features[9] or 0
+    local mineShortage = features[10] or 0
+    local shrineNeed = features[11] or 0
+    local prosperity = features[12] or 0
+    local localIron = features[20] or 0
+    local atWar = false
+    for _ in pairs(nation.wars or {}) do
+        atWar = true
+        break
+    end
     local bestTask = nil
     local bestValue = -math.huge
     for i, task in ipairs(TASKS) do
         if valid[task] then
             local noise = (seededNoise(agent.aiSeed or agent.id, sim.tick, i) - 0.5) * 0.12
             local value = (logits[i] or 0) + assignmentAdjustment(task, nation, features, counts) + noise
+            if task == "buildFarm" then
+                value = value + farmShortage * 3.4 + (farmShortage > 0.16 and 1.2 or 0)
+            elseif task == "buildPaddock" then
+                value = value + paddockShortage * 2.6 + (paddockShortage > 0.14 and 0.75 or 0)
+            elseif task == "buildMine" then
+                value = value + mineShortage * 3.0 + localIron * 0.45 + (mineShortage > 0.18 and 0.9 or 0)
+            elseif task == "buildShrine" then
+                value = value + shrineNeed * 1.4 + (prosperity > 0.55 and 0.15 or 0)
+            elseif task == "buildHouse" then
+                value = value - farmShortage * 1.7 - mineShortage * 1.1 - paddockShortage * 0.8
+                if housingShortage < 0.18 and (farmShortage > 0.1 or mineShortage > 0.16) then
+                    value = value - 1.0
+                end
+            elseif task == "reproduce" then
+                value = value - farmShortage * 2.5 - mineShortage * 1.0 - housingShortage * 1.2
+            elseif task == "stockpileStone" then
+                value = value + mineShortage * 0.6
+            elseif task == "stockpileFood" then
+                value = value + farmShortage * 0.8
+            end
+            if atWar then
+                if task == "craftGear" then
+                    value = value + 1.4 + (1 - (features[14] or 0)) * 1.2
+                elseif task == "raid" then
+                    value = value + 1.2
+                elseif task == "attackBuilding" then
+                    value = value + 1.65
+                elseif task == "reproduce" or task == "explore" then
+                    value = value - 1.2
+                end
+            end
             if task == agent.nationTask then
                 value = value + 0.15
             end
@@ -522,7 +577,10 @@ function NationAI.assignAgent(agent, sim, nation, data)
     agent.nationTaskExpires = sim.tick + 120
     adjustTaskCount(sim, nation.id, task, 1)
     if task == "explore" and sim.startAgentExploration then
-        sim:startAgentExploration(agent)
+        if not sim:startAgentExploration(agent) then
+            clearAgentTask(agent, sim)
+            return nil
+        end
     end
     return task
 end
@@ -554,12 +612,60 @@ function NationAI.releaseAgentTask(agent, sim)
     clearAgentTask(agent, sim)
 end
 
+local function macroForState(state)
+    if not state or (state.members or 0) <= 0 then
+        return { kind = "none" }
+    end
+    if (state.warehouses or 0) <= 0 then
+        return { kind = "founding" }
+    end
+    for enemyId, war in pairs(state.wars or {}) do
+        return {
+            kind = (state.avgArmament or 0) < 0.38 and "armament" or "attackBuilding",
+            targetNationId = enemyId,
+            targetCommunityId = war and war.targetCommunityId or nil
+        }
+    end
+
+    local members = math.max(1, state.members or 0)
+    local farms = state.farms or 0
+    local paddocks = state.paddocks or 0
+    local mines = state.mines or 0
+    local houses = state.houses or 0
+    local shrines = state.shrines or 0
+    local store = state.store or {}
+
+    local farmShortage = math.max(0, math.ceil(members / 12) - farms)
+    local paddockShortage = math.max(0, math.ceil(members / 18) - paddocks)
+    local mineShortage = math.max(0, math.ceil(members / 16) - mines)
+    local foodReserve = (store.food or 0) + (store.animals or 0) * 1.7
+    local materialReserve = (store.wood or 0) + (store.stone or 0) + (store.iron or 0)
+    local housingShortage = math.max(0, members - houses * 2)
+
+    if foodReserve < members * 1.2 or farmShortage > 0 or paddockShortage > 1 then
+        return { kind = "stockpileFood" }
+    end
+    if mineShortage > 0 or materialReserve < members * 1.6 then
+        return { kind = "stockpileStone" }
+    end
+    if housingShortage > math.max(2, members * 0.12) then
+        return { kind = "housing" }
+    end
+    if shrines <= 0 and members >= 18 and (state.avgSpirituality or 100) < 72 then
+        return { kind = "buildShrine" }
+    end
+    if (state.avgProsperity or 0) > 64 and (state.claims or 0) / members > 6.5 then
+        return { kind = "explore" }
+    end
+    return { kind = "develop" }
+end
+
 function NationAI.chooseMacro(nation, sim)
-    return { kind = (nation and (nation.members or 0) > 0) and "micro" or "none" }
+    return macroForState(nation)
 end
 
 function NationAI.chooseSettlementMacro(community, sim)
-    return { kind = (community and (community.members or 0) > 0) and "micro" or "none" }
+    return macroForState(settlementDecisionState(community))
 end
 
 return NationAI

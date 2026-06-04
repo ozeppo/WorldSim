@@ -300,8 +300,8 @@ if options.help then
 end
 
 io.stdout:setvbuf("line")
-collectgarbage("setpause", 140)
-collectgarbage("setstepmul", 400)
+pcall(collectgarbage, "setpause", 140)
+pcall(collectgarbage, "setstepmul", 400)
 
 local config = Config.load(options.config)
 local sim = makeSimulation(config, options)

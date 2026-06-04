@@ -28,7 +28,7 @@ end
 local function settlementWealth(community)
     local store = community.store or {}
     local food = (store.food or 0) + (store.animals or 0) * 1.8
-    local material = (store.wood or 0) + (store.stone or 0) + (store.iron or 0) * 1.8
+    local material = (store.wood or 0) + (store.stone or 0) + (store.iron or 0) * 1.8 + (store.gold or 0) * 4.0
     local infrastructure = (community.houses or 0) * 5
         + (community.farms or 0) * 8
         + (community.paddocks or 0) * 8
@@ -83,15 +83,23 @@ function Nation.create(sim, founderCommunity)
     sim.nextNationId = sim.nextNationId + 1
 
     local color = founderCommunity and founderCommunity.color or { 0.8, 0.8, 0.8 }
+    local baseName = names[((id - 1) % #names) + 1]
+    local cycle = math.floor((id - 1) / #names) + 1
     sim.nations[id] = {
         id = id,
-        name = names[((id - 1) % #names) + 1] .. " Nation " .. id,
+        name = cycle > 1 and (baseName .. " " .. tostring(cycle)) or baseName,
         color = { color[1], color[2], color[3] },
         capitalCommunityId = founderCommunity and founderCommunity.id or nil,
         settlements = {},
         relations = {},
+        diplomacy = {},
+        wars = {},
+        alliances = {},
         project = { kind = "micro", timer = 0, targetNationId = nil, targetCommunityId = nil },
         assignments = {},
+        mobilization = 0,
+        warExhaustion = 0,
+        lastWarTick = -9999,
         members = 0,
         houses = 0,
         farms = 0,
@@ -106,7 +114,7 @@ function Nation.create(sim, founderCommunity)
         dominance = 0,
         claims = 0,
         structures = 0,
-        store = { food = 0, wood = 0, stone = 0, iron = 0, animals = 0 }
+        store = { food = 0, wood = 0, stone = 0, iron = 0, gold = 0, animals = 0 }
     }
 
     if founderCommunity then
@@ -145,7 +153,7 @@ function Nation.recount(sim)
         nation.avgSpirituality = 0
         nation.avgArmament = 0
         nation.claims = 0
-        nation.store = { food = 0, wood = 0, stone = 0, iron = 0, animals = 0 }
+        nation.store = { food = 0, wood = 0, stone = 0, iron = 0, gold = 0, animals = 0 }
     end
 
     for _, community in pairs(sim.communities or {}) do
@@ -207,6 +215,15 @@ function Nation.recount(sim)
         sim.nations[id] = nil
         for _, nation in pairs(sim.nations or {}) do
             nation.relations[id] = nil
+            if nation.diplomacy then
+                nation.diplomacy[id] = nil
+            end
+            if nation.wars then
+                nation.wars[id] = nil
+            end
+            if nation.alliances then
+                nation.alliances[id] = nil
+            end
         end
     end
 end

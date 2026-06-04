@@ -1,5 +1,7 @@
 # SimWorld 1.2.0
 
+![Screenshot of simulation](https://i.imgur.com/dckYJrv.png)
+
 A systems-driven 2D living-world simulation written in Lua for the LÖVE framework.
 
 This is not a goal-based game and it has no player progression. Autonomous humans survive, settle, migrate, reproduce, form settlements and nations, share resources, trade, fight, collapse and recover through needs, memory, scarcity, proximity, claims and social pressure.

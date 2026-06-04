@@ -14,6 +14,7 @@ local Sprites = {
         buildMine = 6,
         buildWarehouse = 6,
         buildShrine = 6,
+        upgradeBuilding = 6,
         worship = 13,
         formCommunity = 7,
         migrateCommunity = 10,
@@ -40,7 +41,8 @@ local Sprites = {
         warehouse = 11,
         shrine = 12,
         animal = 13,
-        iron = 14
+        iron = 14,
+        gold = 15
     },
     buildings = {
         house = 1,
@@ -57,6 +59,17 @@ local function quads(image, size, count)
     local width, height = image:getDimensions()
     for i = 1, count do
         result[i] = love.graphics.newQuad((i - 1) * size, 0, size, size, width, height)
+    end
+    return result
+end
+
+local function tileQuads(image, size, cols, rows)
+    local result = {}
+    local width, height = image:getDimensions()
+    for row = 1, rows do
+        for col = 1, cols do
+            result[(row - 1) * cols + col] = love.graphics.newQuad((col - 1) * size, (row - 1) * size, size, size, width, height)
+        end
     end
     return result
 end
@@ -83,12 +96,12 @@ function Sprites.load()
     Sprites.shrineLarge:setFilter("nearest", "nearest")
 
     Sprites.agentIconQuads = quads(Sprites.agentIcons, 16, 13)
-    Sprites.resourceQuads = quads(Sprites.resourceIcons, 16, 14)
-    Sprites.buildingQuads = quads(Sprites.buildingTiles, 32, 6)
+    Sprites.resourceQuads = quads(Sprites.resourceIcons, 16, 15)
+    Sprites.buildingQuads = tileQuads(Sprites.buildingTiles, 32, 6, 3)
     Sprites.loaded = true
 end
 
-function Sprites.drawBuilding(name, x, y)
+function Sprites.drawBuilding(name, x, y, level)
     if not Sprites.loaded then
         return false
     end
@@ -96,6 +109,8 @@ function Sprites.drawBuilding(name, x, y)
     if not index then
         return false
     end
+    level = math.max(1, math.min(3, math.floor(level or 1)))
+    index = (level - 1) * 6 + index
     love.graphics.setColor(1, 1, 1)
     love.graphics.draw(Sprites.buildingTiles, Sprites.buildingQuads[index], x, y)
     return true

@@ -1,3 +1,6 @@
-developer-tools
+developer-tools/*
+!developer-tools/
+!developer-tools/generate_infrastructure_levels.py
 __pycache__
 .DS_Store
+.csv
