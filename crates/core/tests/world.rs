@@ -1,0 +1,107 @@
+use std::collections::BTreeSet;
+use worldsim_core::{model::*, world::NO_BUILDING, Config, Sim};
+
+fn small(seed: u32) -> Config {
+    Config { seed, width: 140, height: 100, people: 120, continents: 2, islands: 3, ..Config::default() }
+}
+fn run(sim: &mut Sim, years: u32) { for _ in 0..years * YEAR { sim.step(); } }
+
+#[test]
+fn same_seed_same_history() {
+    let (mut a, mut b) = (Sim::new(small(7)), Sim::new(small(7)));
+    run(&mut a, 25);
+    run(&mut b, 25);
+    assert_eq!(a.hash(), b.hash());
+    let mut c = Sim::new(small(8));
+    run(&mut c, 25);
+    assert_ne!(a.hash(), c.hash());
+}
+
+#[test]
+fn a_loaded_world_continues_exactly() {
+    let mut a = Sim::new(small(3));
+    run(&mut a, 20);
+    let mut b = Sim::load(&a.save()).unwrap();
+    run(&mut a, 15);
+    run(&mut b, 15);
+    assert_eq!(a.hash(), b.hash());
+}
+
+#[test]
+fn broken_saves_are_refused() {
+    assert!(Sim::load(b"nonsense").is_err());
+    let save = Sim::new(small(1)).save();
+    assert!(Sim::load(&save[..save.len() / 2]).is_err());
+}
+
+/// Everyone belongs to exactly one place, and the books balance, over many years and worlds.
+#[test]
+fn state_stays_consistent() {
+    std::thread::scope(|scope| {
+        for seed in 1..=4 {
+            scope.spawn(move || {
+                let mut sim = Sim::new(small(seed));
+                for year in 0..70 {
+                    run(&mut sim, 1);
+                    check(&sim, seed, year);
+                }
+                assert!(sim.living > 0, "seed {seed}: everyone died");
+            });
+        }
+    });
+}
+
+fn check(sim: &Sim, seed: u32, year: u32) {
+    let at = format!("seed {seed}, year {year}");
+    let mut placed = BTreeSet::new();
+    for s in sim.settlements.iter().filter(|s| s.alive) {
+        for m in &s.members {
+            let a = sim.agent(*m).unwrap_or_else(|| panic!("{at}: dead member"));
+            assert_eq!(a.settlement, s.id, "{at}");
+            assert!(placed.insert(*m), "{at}: listed twice");
+        }
+        for g in 0..GOODS { assert!(s.stock[g].is_finite() && s.stock[g] > -0.01, "{at}: stock {g} is {}", s.stock[g]); }
+        if s.nation != NONE16 { assert!(sim.nations[s.nation as usize].alive, "{at}: belongs to a fallen nation"); }
+    }
+    for g in sim.groups.iter().filter(|g| g.alive) {
+        for m in &g.members {
+            let a = sim.agent(*m).unwrap_or_else(|| panic!("{at}: dead traveller"));
+            if a.settlement == NONE16 { assert!(placed.insert(*m), "{at}"); }
+        }
+    }
+    assert_eq!(placed.len() as u32, sim.living, "{at}: people without a place");
+    let mut residents = vec![0u16; sim.buildings.len()];
+    let mut workers = vec![0u16; sim.buildings.len()];
+    for a in sim.agents.iter().filter(|a| a.alive) {
+        if a.home != NO_BUILDING { residents[a.home as usize] += 1; }
+        if a.task.stage != Stage::Done && a.task.building != NO_BUILDING { workers[a.task.building as usize] += 1; }
+        assert!(a.fx.is_finite() && a.hunger.is_finite(), "{at}");
+    }
+    for (i, b) in sim.buildings.iter().enumerate().filter(|b| b.1.alive && !b.1.ruin) {
+        assert_eq!(b.residents, residents[i], "{at}: residents of {:?} {i}", b.kind);
+        assert_eq!(b.workers, workers[i], "{at}: workers of {:?} {i}", b.kind);
+    }
+    for n in sim.nations.iter().filter(|n| n.alive) { assert_eq!(sim.nation_of(n.capital), n.id, "{at}: capital lost"); }
+    for e in &sim.events { if let Some(c) = e.cause { assert!(c < e.id, "{at}: effect before cause"); } }
+}
+
+#[test]
+fn switches_turn_systems_off() {
+    let mut sim = Sim::new(Config { war: false, trade: false, disease: false, ..small(5) });
+    run(&mut sim, 60);
+    assert_eq!((sim.totals.war, sim.totals.caravans, sim.totals.plague), (0, 0, 0));
+}
+
+#[test]
+fn views_serialise() {
+    let mut sim = Sim::new(small(2));
+    run(&mut sim, 30);
+    let (mut a, mut b, mut f) = (vec![], vec![], vec![]);
+    sim.draw_tiles(&mut a, &mut b);
+    assert_eq!((a.len(), b.len()), (140 * 100 * 4, 140 * 100 * 4));
+    sim.draw_agents(0.5, &mut f);
+    assert!(f.len() > 100);
+    for x in sim.agents.iter().filter(|a| a.alive) { assert!(sim.json_agent(x.id).is_object()); }
+    for s in 0..sim.settlements.len() { assert!(sim.json_settlement(s).is_object()); }
+    assert!(sim.json_chain(sim.events.last().unwrap().id).is_object());
+}

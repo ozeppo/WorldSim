@@ -4,3 +4,7 @@ developer-tools/*
 __pycache__
 .DS_Store
 .csv
+target/
+node_modules/
+web/dist/
+web/public/worldsim.wasm

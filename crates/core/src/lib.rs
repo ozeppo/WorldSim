@@ -1,0 +1,267 @@
+//! WorldSim core: a deterministic simulation of people, settlements and nations.
+//!
+//! There is no rendering, clock or I/O here. The same seed and configuration
+//! give the same history on every platform, natively and in WebAssembly.
+
+pub mod model;
+pub mod names;
+pub mod path;
+pub mod rng;
+pub mod view;
+pub mod world;
+mod group;
+mod people;
+mod realm;
+mod town;
+
+use model::*;
+use path::Paths;
+use rng::Rng;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use world::{World, NO_OWNER};
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub seed: u32,
+    pub width: u32,
+    pub height: u32,
+    pub continents: u32,
+    pub islands: u32,
+    pub land_share: f32,
+    pub rivers: f32,
+    pub forests: f32,
+    pub minerals: f32,
+    pub people: u32,
+    /// Births slow down as the population nears this number.
+    pub people_cap: u32,
+    pub productivity: f32,
+    pub disasters: f32,
+    pub disease: bool,
+    pub trade: bool,
+    pub war: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            seed: 1, width: 240, height: 160, continents: 4, islands: 7, land_share: 0.46, rivers: 1.0, forests: 1.0,
+            minerals: 1.0, people: 160, people_cap: 6000, productivity: 1.0, disasters: 1.0, disease: true, trade: true, war: true,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Sim {
+    pub cfg: Config,
+    pub tick: u32,
+    pub rng: Rng,
+    pub world: World,
+    pub agents: Vec<Agent>,
+    pub free_agents: Vec<u32>,
+    pub families: Vec<Family>,
+    pub buildings: Vec<Building>,
+    pub settlements: Vec<Settlement>,
+    pub groups: Vec<Group>,
+    pub nations: Vec<Nation>,
+    pub wars: Vec<War>,
+    pub bonds: BTreeMap<u32, Bond>,
+    pub droughts: Vec<Drought>,
+    pub events: Vec<Event>,
+    pub next_event: EventId,
+    pub history: Vec<Sample>,
+    pub totals: Totals,
+    pub living: u32,
+    #[serde(skip)]
+    pub paths: Paths,
+}
+
+const SAVE_VERSION: u8 = 1;
+const SLOT: u32 = 0xF_FFFF;
+
+/// Share of the yearly crop growth in each season; averages 1.
+pub fn season_growth(tick: u32) -> f32 { [0.9, 1.3, 1.6, 0.2][(tick % YEAR / 90) as usize] }
+
+impl Sim {
+    pub fn new(mut cfg: Config) -> Sim {
+        cfg.width = cfg.width.clamp(80, 512);
+        cfg.height = cfg.height.clamp(60, 512);
+        cfg.people = cfg.people.clamp(20, 2000);
+        cfg.people_cap = cfg.people_cap.clamp(100, 20000);
+        cfg.continents = cfg.continents.clamp(1, 12);
+        cfg.islands = cfg.islands.min(30);
+        let mut rng = Rng::new(cfg.seed as u64);
+        let world = World::generate(&cfg, &mut rng);
+        let mut sim = Sim {
+            cfg, tick: 0, rng, world, agents: vec![], free_agents: vec![], families: vec![], buildings: vec![], settlements: vec![],
+            groups: vec![], nations: vec![], wars: vec![], bonds: BTreeMap::new(), droughts: vec![], events: vec![], next_event: 0,
+            history: vec![], totals: Totals::default(), living: 0, paths: Paths::default(),
+        };
+        sim.populate();
+        sim
+    }
+
+    /// Splits the first people into bands and settles each on good land.
+    fn populate(&mut self) {
+        let start = self.log(What::WorldBegan, None, 0, |_| {});
+        let bands = (self.cfg.people as usize / 20).max(1);
+        let mut left = self.cfg.people as usize;
+        for b in 0..bands {
+            let size = left / (bands - b);
+            left -= size;
+            let Some(site) = self.find_site(None, 1200) else { continue };
+            let mut ids = Vec::new();
+            while ids.len() < size {
+                let family = self.new_family();
+                let (ma, pa) = (self.rng.range(17.0, 32.0), self.rng.range(17.0, 36.0));
+                let mother = self.spawn(site as u32, true, ma, family, None);
+                ids.push(mother);
+                if ids.len() >= size { break; }
+                let father = self.spawn(site as u32, false, pa, family, None);
+                ids.push(father);
+                self.marry(mother, father, false);
+                for _ in 0..self.rng.below(3) {
+                    if ids.len() >= size { break; }
+                    let age = self.rng.range(0.0, (ma - 15.0).min(12.0));
+                    let female = self.rng.chance(0.5);
+                    ids.push(self.spawn(site as u32, female, age, family, Some((mother, father))));
+                }
+            }
+            let mut stock = [0.0; GOODS];
+            stock[FOOD] = size as f32 * 26.0;
+            stock[WOOD] = 40.0;
+            stock[STONE] = 12.0;
+            stock[TOOLS] = 2.0;
+            self.found(site, ids, stock, None, Some(start));
+        }
+    }
+
+    pub fn slot(&self, id: Id) -> Option<usize> {
+        let i = (id & SLOT) as usize;
+        self.agents.get(i).filter(|a| a.alive && a.id == id).map(|_| i)
+    }
+    pub fn agent(&self, id: Id) -> Option<&Agent> { self.slot(id).map(|i| &self.agents[i]) }
+    pub fn full_name(&self, a: &Agent) -> String { self.decode_name(a.code()) }
+    pub fn decode_name(&self, code: u32) -> String {
+        let table = if code >> 7 & 1 == 1 { names::FEMALE } else { names::MALE };
+        match self.families.get((code >> 8) as usize) {
+            Some(f) => format!("{} {}", table[(code & 127) as usize % 40], f.name),
+            None => String::new(),
+        }
+    }
+
+    pub fn log(&mut self, what: What, cause: Option<EventId>, tile: u32, fill: impl FnOnce(&mut Event)) -> EventId {
+        let id = self.next_event;
+        self.next_event += 1;
+        let mut e = Event { id, tick: self.tick, what, cause, tile, s: NONE16, s2: NONE16, n: NONE16, n2: NONE16, who: String::new(), val: 0.0 };
+        fill(&mut e);
+        self.events.push(e);
+        // Old everyday events are forgotten, unless something still points at them as a cause.
+        if self.events.len() > 6000 {
+            let cut = self.events[3000].id;
+            let causes: std::collections::BTreeSet<EventId> = self.events.iter().filter_map(|e| e.cause).collect();
+            self.events.retain(|e| e.id >= cut || e.what.weight() == 2 || causes.contains(&e.id));
+            if self.events.len() > 5000 { self.events.drain(1..1500); }
+        }
+        id
+    }
+    pub fn event(&self, id: EventId) -> Option<&Event> {
+        self.events.binary_search_by_key(&id, |e| e.id).ok().map(|i| &self.events[i])
+    }
+
+    pub fn growth_at(&self, tile: usize) -> f32 {
+        self.droughts.iter().filter(|d| self.world.dist(d.tile as usize, tile) < d.radius).fold(1.0, |g, d| g.min(d.growth))
+    }
+
+    pub fn step(&mut self) {
+        self.tick += 1;
+        let t = self.tick;
+        self.weather();
+        let droughts = std::mem::take(&mut self.droughts);
+        let (w, growth) = (self.world.w, season_growth(t));
+        self.world.regrow(t, growth, &|i| {
+            droughts.iter().filter(|d| {
+                let (dx, dy) = (i as i32 % w - d.tile as i32 % w, i as i32 / w - d.tile as i32 / w);
+                ((dx * dx + dy * dy) as f32) < d.radius * d.radius
+            }).fold(1.0, |g, d| g.min(d.growth))
+        });
+        self.droughts = droughts;
+        for s in 0..self.settlements.len() {
+            if self.settlements[s].alive && (t as usize + s) % 12 == 0 { self.update_settlement(s); }
+        }
+        for i in 0..self.agents.len() {
+            if self.agents[i].alive { self.tick_agent(i); }
+        }
+        for g in 0..self.groups.len() {
+            if self.groups[g].alive { self.tick_group(g); }
+        }
+        if t % 60 == 0 { self.update_nations(); }
+        if t % 30 == 0 { self.sample(); }
+    }
+
+    fn weather(&mut self) {
+        let t = self.tick;
+        for k in (0..self.droughts.len()).rev() {
+            if t >= self.droughts[k].until {
+                let d = self.droughts.remove(k);
+                self.log(What::DroughtEnded, Some(d.event), d.tile, |_| {});
+            }
+        }
+        // Checked monthly, spring and summer only.
+        if t % 30 == 0 && t > YEAR * 3 && t % YEAR < 180 {
+            let area = (self.world.w * self.world.h) as f32 / 38400.0;
+            if self.rng.chance(0.075 * self.cfg.disasters * area) {
+                let tile = self.rng.below(self.world.biome.len());
+                if self.world.biome[tile].is_water() { return; }
+                let radius = self.rng.range(16.0, 38.0);
+                let last = self.rng.range(150.0, 560.0) as u32;
+                let growth = self.rng.range(0.15, 0.45);
+                let event = self.log(What::DroughtBegan, None, tile as u32, |e| e.val = radius);
+                self.droughts.push(Drought { tile: tile as u32, radius, until: t + last, event, growth });
+            }
+        }
+    }
+
+    fn sample(&mut self) {
+        let alive = self.settlements.iter().filter(|s| s.alive);
+        let (mut n, mut food, mut welfare, mut heads) = (0, 0.0, 0.0, 0.0f32);
+        for s in alive {
+            n += 1;
+            food += s.stock[FOOD];
+            welfare += s.welfare * s.members.len() as f32;
+            heads += s.members.len() as f32;
+        }
+        let sick = self.agents.iter().filter(|a| a.alive && a.sick > 0.0).count() as u16;
+        let armed = self.groups.iter().filter(|g| g.alive && g.kind == GroupKind::Army).map(|g| g.members.len() as u16).sum();
+        self.history.push(Sample {
+            tick: self.tick, people: self.living, settlements: n, nations: self.nations.iter().filter(|n| n.alive).count() as u16,
+            food: food / heads.max(1.0), welfare: welfare / heads.max(1.0), wars: self.wars.iter().filter(|w| !w.over).count() as u16, sick, armed,
+        });
+        // Halve the resolution instead of growing forever.
+        if self.history.len() > 2400 {
+            let mut k = 0;
+            self.history.retain(|_| { k += 1; k % 2 == 0 });
+        }
+    }
+
+    pub fn save(&self) -> Vec<u8> {
+        let mut out = vec![b'W', b'S', SAVE_VERSION];
+        out.extend(postcard::to_allocvec(self).expect("simulation state is always serialisable"));
+        out
+    }
+    pub fn load(bytes: &[u8]) -> Result<Sim, String> {
+        match bytes {
+            [b'W', b'S', SAVE_VERSION, rest @ ..] => postcard::from_bytes(rest).map_err(|e| format!("damaged save: {e}")),
+            [b'W', b'S', v, ..] => Err(format!("unsupported save version {v}")),
+            _ => Err("not a WorldSim save".into()),
+        }
+    }
+    /// FNV-1a over the full state; equal hashes mean identical worlds.
+    pub fn hash(&self) -> u64 {
+        self.save().iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
+    }
+
+    pub fn nation_of(&self, s: u16) -> u16 { self.settlements.get(s as usize).map_or(NONE16, |s| s.nation) }
+    pub fn owner(&self, tile: usize) -> Option<usize> { Some(self.world.owner[tile]).filter(|o| *o != NO_OWNER).map(|o| o as usize) }
+}

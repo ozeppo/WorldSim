@@ -1,0 +1,12 @@
+[package]
+name = "worldsim-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+# Bit-identical transcendental functions on native and WASM builds.
+libm = "0.2"

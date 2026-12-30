@@ -1,0 +1,12 @@
+[package]
+name = "worldsim-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "worldsim"
+path = "src/main.rs"
+
+[dependencies]
+worldsim-core = { path = "../core" }
