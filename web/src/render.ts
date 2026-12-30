@@ -13,7 +13,7 @@ float fb(vec2 p){ return vn(p)*.55+vn(p*2.1+7.)*.3+vn(p*4.3+3.)*.15; }
 ivec2 cl(ivec2 t){ return clamp(t,ivec2(0),size-1); }
 vec4 a(ivec2 t){ return texelFetch(A,cl(t),0)*255.; }
 vec4 b(ivec2 t){ return texelFetch(B,cl(t),0)*255.; }
-bool sea(float k){ return k<1.5; } bool wet(float k){ return k<3.5; }
+bool sea(float k){ return k<1.5||k>16.5; } bool wet(float k){ return k<3.5||k>16.5; }
 vec3 hue(float c){ float h=(c-1.)/250.*6.; vec3 k=clamp(abs(mod(h+vec3(0,4,2),6.)-3.)-1.,0.,1.); return mix(vec3(.47),k,.62)*vec3(.95,.88,1.); }
 float height(vec2 p){ vec2 q=p-.5; ivec2 i=ivec2(floor(q)); vec2 f=fract(q); f=f*f*(3.-2.*f); return mix(mix(a(i).g,a(i+ivec2(1,0)).g,f.x),mix(a(i+ivec2(0,1)).g,a(i+1).g,f.x),f.y); }
 float soilAt(vec2 p){ vec2 q=p-.5; ivec2 i=ivec2(floor(q)); vec2 f=fract(q); f=f*f*(3.-2.*f); return mix(mix(b(i).b,b(i+ivec2(1,0)).b,f.x),mix(b(i+ivec2(0,1)).b,b(i+1).b,f.x),f.y)/200.; }
@@ -28,7 +28,10 @@ vec3 ground(float k,vec2 p,float soil,float n){
   if(k<10.5) return mix(vec3(.66,.66,.52),vec3(.55,.58,.45),n);
   if(k<11.5) return mix(vec3(.95,.97,.98),vec3(.85,.90,.94),n);
   if(k<12.5) return mix(vec3(.62,.60,.43),vec3(.52,.50,.37),n);
-  return mix(vec3(.55,.53,.55),vec3(.45,.43,.47),n);
+  if(k<13.5) return mix(vec3(.55,.53,.55),vec3(.45,.43,.47),n);
+  if(k<14.5) return mix(vec3(.20,.45,.24),vec3(.13,.36,.22),n);
+  if(k<15.5) return mix(vec3(.80,.72,.38),vec3(.66,.66,.32),clamp(n*.6+soil*.4,0.,1.));
+  return mix(vec3(.36,.52,.38),vec3(.27,.45,.42),smoothstep(.4,.6,n));
 }
 void main(){
   vec2 P=(vec2(gl_FragCoord.x,res.y-gl_FragCoord.y)-res*.5)/scale+cam;
@@ -42,21 +45,21 @@ void main(){
   float rip=vn(P*2.3+vec2(time*.25,time*.13))*.5+vn(P*3.1-vec2(time*.17,0.))*.5;
   vec3 water=mix(deep,mid,smoothstep(40.,88.,e)); water=mix(water,pale,smoothstep(86.,101.,e)*.85); water+=(rip-.5)*.045;
   if(sea(k)){
-    c=water; float shore=0.;
+    c=water; float shore=0.; if(k>16.5){ float crack=smoothstep(.035,.0,abs(vn(W*.45)-.5)); c=mix(vec3(.90,.95,.97),vec3(.78,.88,.93),n); c=mix(c,mid,crack*.55); }
     for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){ if(!sea(a(t+ivec2(x,y)).r)){ vec2 m=vec2(t)+vec2(x,y)+.5; vec2 d=max(abs(W-m)-.5,0.); shore=max(shore,1.-length(d)); } }
     float band=shore+.10*sin(time*.9+n*20.); c=mix(c,vec3(.88,.96,.93),smoothstep(.72,.93,band)*.65);
   } else {
     float g=k; if(k>2.5&&k<3.5){ g=5.; for(int i=0;i<4;i++){ ivec2 d=ivec2(i==0?1:i==1?-1:0,i==2?1:i==3?-1:0); float v=a(t+d).r; if(!wet(v)){ g=v; break; } } }
     float soil=soilAt(P);
     c=ground(g,P,soil,n);
-    bool woods=g>7.5&&g<9.5;
+    bool woods=(g>7.5&&g<9.5)||(g>13.5&&g<14.5);
     if(woods){ // canopy texture stands in for tree sprites from afar
       float tr=T.b/255.; c=mix(ground(5.,P,soil,n)*.96,c,smoothstep(.05,.35,tr));
       vec2 cp=P*2.2; vec2 ci=floor(cp); vec2 cf=fract(cp)-.5+(vec2(h2(ci),h2(ci+9.))-.5)*.5; float can=smoothstep(.46,.30,length(cf))*step(h2(ci+3.),tr*1.5+.1);
       float far=1.-smoothstep(9.,14.,scale); c=mix(c,mix(vec3(.17,.35,.20),vec3(.27,.47,.25),h2(ci+5.)),can*far*.8);
     }
     c*=1.+clamp((-grad.x-grad.y)*.012,-.20,.20);
-    float autumn=smoothstep(.12,.0,abs(year-.66)); if(g>4.5&&g<8.5&&g!=7.) c=mix(c,c*vec3(1.17,.98,.72),autumn*.55);
+    float autumn=smoothstep(.12,.0,abs(year-.66)); if(g>4.5&&g<8.5&&g!=7.&&lat>.3) c=mix(c,c*vec3(1.17,.98,.72),autumn*.55);
     float snow=smoothstep(.0,.18,cold*.9+lat*.75+(e-150.)*.004+(n-.5)*.35-1.02); if(g!=7.) c=mix(c,vec3(.93,.95,.98),snow*.82);
     // lakes and rivers
     if(k>1.5&&k<2.5){ c=mix(mid,pale,.45)+(rip-.5)*.05; }
@@ -76,6 +79,9 @@ void main(){
     if(L.a>8.) c=mix(c,vec3(.85,.62,.33),L.a/255.*.42*(.75+.5*vn(P*3.)));
   }
   if(layer==1&&!sea(k)){ float s=L.b/200.; vec3 r=s<.5?mix(vec3(.55,.22,.20),vec3(.93,.80,.42),s*2.):mix(vec3(.93,.80,.42),vec3(.20,.52,.28),min(s*2.-1.,1.)); c=mix(c,r,.82); }
+  if(layer==3){ float s=L.b/200.; vec3 r=s<.25?mix(vec3(.86,.93,1.),vec3(.45,.68,.90),s*4.):s<.55?mix(vec3(.45,.68,.90),vec3(.55,.78,.45),(s-.25)/.3):s<.8?mix(vec3(.55,.78,.45),vec3(.97,.80,.35),(s-.55)/.25):mix(vec3(.97,.80,.35),vec3(.82,.25,.18),min((s-.8)*4.,1.)); c=mix(c,r,sea(k)?0.:.72); }
+  if(layer>=4&&!sea(k)) c=mix(c,vec3(dot(c,vec3(.33)))*vec3(.98,.95,1.),.72);
+  if(layer==4&&!sea(k)&&L.b>.5){ float g=L.b; vec3 r=g<4.5?vec3(.62,.26,.20):g<6.5?vec3(.80,.50,.30):g<7.5?vec3(.25,.75,.62):g<8.5?vec3(.80,.86,.92):g<9.5?vec3(1.):vec3(1.,.80,.20); c=mix(c,r,scale>14.?.35:.9); }
   // territory: soft wash plus a line just inside the border
   vec2 V=P+(vec2(vn(P*.9),vn(P*.9+51.))-.5)*.8; ivec2 bt=ivec2(floor(V)); L=b(bt);
   float me=L.g, own=L.r; bool land=layer==2;
@@ -83,6 +89,7 @@ void main(){
     float edge=9.; for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){ if(x==0&&y==0) continue; vec4 v=b(bt+ivec2(x,y)); if(me>.5?v.g!=me:v.r!=own){ vec2 m=vec2(bt)+vec2(x,y)+.5; edge=min(edge,length(max(abs(V-m)-.5,0.))); } }
     vec3 col=me>.5?hue(me):vec3(.96,.94,.88); float px=1./scale; float wdt=max(.10,1.6*px);
     float wash=sea(k)?.10:(sea(k)?0.:me>.5?.13:.03); if(land) wash=me>.5?.72:.25; c=mix(c,col,wash);
+    if(layer>=5&&!sea(k)&&L.b>.5){ float s=L.b/200.; vec3 r=layer==5?(s<.5?mix(vec3(.30,.12,.16),vec3(.85,.25,.12),s*2.):mix(vec3(.85,.25,.12),vec3(1.,.93,.55),s*2.-1.)):mix(vec3(.12,.20,.38),vec3(.45,.95,.98),s); c=mix(c,r,.85); }
     if(me>.5){ c=mix(c,col*.72,smoothstep(wdt*3.4,wdt,edge)*.45); c=mix(c,col*.62+.06,smoothstep(wdt+px,wdt-px*.5,edge)*.95); }
     else c=mix(c,vec3(.98),smoothstep(wdt+px,wdt-px*.5,edge)*.55*step(.45,fract((P.x+P.y)*1.6)));
   } else if(land&&!sea(k)) c=mix(c,vec3(dot(c,vec3(.33)))*1.1,.6);
@@ -138,6 +145,11 @@ export interface Camera { x: number; y: number; scale: number }
 const STRIDE = 9;
 const noise = (i: number, k: number) => { const v = Math.sin(i * 12.9898 + k * 78.233) * 43758.5453; return v - Math.floor(v); };
 
+/** Map layer to what the simulation should put in the spare tile channel. */
+const SHOW = [0, 0, 0, 1, 4, 2, 3];
+/** Tints for what lies in the ground, by good. */
+export const ORE: Record<number, RGB> = { 3: [0.62, 0.26, 0.20], 6: [0.80, 0.50, 0.30], 7: [0.25, 0.75, 0.62], 8: [0.80, 0.86, 0.92], 9: [1, 1, 1], 10: [1, 0.80, 0.20] };
+
 export class Renderer {
   cam: Camera = { x: 120, y: 80, scale: 6 };
   layer = 0;
@@ -147,7 +159,7 @@ export class Renderer {
   private texA; private texB; private atlas!: WebGLTexture;
   private quad; private inst; private vaoQuad; private vaoSprite; private vaoDot;
   private grid = [COLS, 1];
-  private tilesA = new Uint8Array(); private data = new Float32Array(STRIDE * 40000); private n = 0;
+  private tilesA = new Uint8Array(); private tilesB = new Uint8Array(); private data = new Float32Array(STRIDE * 40000); private n = 0;
   private spare = new Float32Array(); private keys = new Uint16Array(40000); private row = 0;
   private flags = new Map<number, RGB>();
   constructor(public canvas: HTMLCanvasElement) {
@@ -192,8 +204,8 @@ export class Renderer {
   setTiles(e: Engine, w: number, h: number) {
     const gl = this.gl;
     this.w = w; this.h = h;
-    const [a, b] = e.tiles();
-    this.tilesA = a.slice();
+    const [a, b] = e.tiles(SHOW[this.layer]);
+    this.tilesA = a.slice(); this.tilesB = b.slice();
     for (const [t, d] of [[this.texA, a], [this.texB, b]] as const) {
       gl.bindTexture(gl.TEXTURE_2D, t);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, d);
@@ -282,7 +294,16 @@ export class Renderer {
       for (let y = Math.max(0, y0); y <= Math.min(this.h - 1, y1); y++) for (let x = Math.max(0, x0); x <= Math.min(this.w - 1, x1); x++) {
         const i = y * this.w + x, b = this.tilesA[i * 4], trees = this.tilesA[i * 4 + 2];
         if (taken.has(i)) continue;
-        if (b === 8 || b === 9) {
+        if (this.layer === 4) {
+          const ore = ORE[this.tilesB[i * 4 + 2]];
+          if (ore) { at(y); this.push(x + 0.5, y + 1, 1.25, 1.25, index.ore, ore, fade); continue; }
+        }
+        if (b === 14) {
+          if (trees < 40) continue;
+          for (let k = 0; k < 2; k++) { const s = 1.35 + noise(i, k + 5) * 0.6; at(y); this.push(x + 0.2 + k * 0.5 + noise(i, k + 9) * 0.3, y + 0.5 + noise(i, k + 11) * 0.5, s, s, noise(i, k + 2) < 0.55 ? index.palm : index.oak, plain, fade, noise(i, k) > 0.5); }
+        } else if (b === 15) { if (noise(i, 1) < 0.10) { const s = 1.4 + noise(i, 2) * 0.5; at(y); this.push(x + 0.5, y + 0.9, s, s, index.acacia, plain, fade, noise(i, 3) > 0.5); } }
+        else if (b === 16) { if (noise(i, 1) < 0.45) { at(y); this.push(x + 0.5, y + 0.9, 1, 1, index.reed, plain, fade, noise(i, 3) > 0.5); } }
+        else if (b === 8 || b === 9) {
           const many = trees > 95 ? 2 : trees > 30 ? 1 : 0;
           for (let k = 0; k < many; k++) {
             const r = noise(i, k), s = 1.15 + noise(i, k + 5) * 0.55, cell = b === 9 ? index.pine : r < 0.7 ? index.oak : r < 0.9 ? index.birch : index.pine;
@@ -335,7 +356,7 @@ export class Renderer {
     });
     if (!people) {
       this.n = 0;
-      const r = Math.max(3.2, Math.min(6, px * 0.8)) * dpr;
+      const r = Math.max(px < 4 ? 2.2 : 3.2, Math.min(6, px * 0.8)) * dpr;
       for (let i = 0; i < agents.length; i += 8) {
         const slot = agents[i + 6];
         if (!seen(agents[i], agents[i + 1])) continue;

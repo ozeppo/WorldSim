@@ -97,11 +97,37 @@ fn views_serialise() {
     let mut sim = Sim::new(small(2));
     run(&mut sim, 30);
     let (mut a, mut b, mut f) = (vec![], vec![], vec![]);
-    sim.draw_tiles(&mut a, &mut b);
+    sim.draw_tiles(0, &mut a, &mut b);
     assert_eq!((a.len(), b.len()), (140 * 100 * 4, 140 * 100 * 4));
     sim.draw_agents(0.5, &mut f);
     assert!(f.len() > 100);
     for x in sim.agents.iter().filter(|a| a.alive) { assert!(sim.json_agent(x.id).is_object()); }
     for s in 0..sim.settlements.len() { assert!(sim.json_settlement(s).is_object()); }
     assert!(sim.json_chain(sim.events.last().unwrap().id).is_object());
+}
+
+/// Know-how follows from physics: naive ways make poor pots and leaky logs, and good ways need their parts together.
+#[test]
+fn craft_has_no_shortcuts() {
+    use worldsim_core::craft::*;
+    let all = u32::MAX;
+    assert!(best_metal(&[0.1, 0.1, 0.1, 0.0], all).is_none());
+    assert!(best_metal(&[0.8, 0.8, 0.6, 0.0], all).is_some());
+    assert!(best_metal(&[0.8, 0.8, 0.6, 0.0], 0).is_none(), "no ore, no metal");
+    assert!(heat(&[0.9, 0.0, 0.3, 0.0]) < heat(&[0.9, 0.9, 0.3, 0.0]) - 300.0, "draught needs walls");
+    assert!(sail(&[0.5, 0.5, 0.9, 0.0]).safe < sail(&[0.5, 0.5, 0.0, 0.0]).safe, "sails without a keel capsize");
+    assert!(boat_level(&sail(&[0.1, 0.1, 0.0, 0.0])) <= 1);
+    assert!(boat_level(&sail(&[0.9, 0.9, 0.8, 0.8])) >= 7);
+}
+
+/// Without boats nobody crosses water, and boats only reach what their level allows.
+#[test]
+fn land_and_sea_zones_nest() {
+    let w = Sim::new(small(4)).world;
+    for l in 1..worldsim_core::world::OFFSHORE.len() as u8 {
+        for i in (0..w.biome.len()).step_by(37) {
+            if w.connected(0, i, l - 1) { assert!(w.connected(0, i, l)); }
+            assert_eq!(w.cost(i, l).is_some(), w.zones[l as usize - 1][i] != 0);
+        }
+    }
 }

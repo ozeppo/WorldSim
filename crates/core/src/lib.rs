@@ -3,6 +3,9 @@
 //! There is no rendering, clock or I/O here. The same seed and configuration
 //! give the same history on every platform, natively and in WebAssembly.
 
+#![recursion_limit = "256"]
+
+pub mod craft;
 pub mod model;
 pub mod names;
 pub mod path;
@@ -36,6 +39,10 @@ pub struct Config {
     pub people: u32,
     /// Births slow down as the population nears this number.
     pub people_cap: u32,
+    /// Shifts the whole climate; 0 is as on Earth, roughly -0.2..0.2.
+    pub warmth: f32,
+    /// How often people try something new.
+    pub ingenuity: f32,
     pub productivity: f32,
     pub disasters: f32,
     pub disease: bool,
@@ -46,8 +53,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            seed: 1, width: 240, height: 160, continents: 4, islands: 7, land_share: 0.46, rivers: 1.0, forests: 1.0,
-            minerals: 1.0, people: 160, people_cap: 6000, productivity: 1.0, disasters: 1.0, disease: true, trade: true, war: true,
+            seed: 1, width: 480, height: 320, continents: 5, islands: 22, land_share: 0.42, warmth: 0.0, ingenuity: 1.0, rivers: 1.0, forests: 1.0,
+            minerals: 1.0, people: 320, people_cap: 6000, productivity: 1.0, disasters: 1.0, disease: true, trade: true, war: true,
         }
     }
 }
@@ -73,30 +80,61 @@ pub struct Sim {
     pub history: Vec<Sample>,
     pub totals: Totals,
     pub living: u32,
+    /// First time each achievement was seen: mark, tick, settlement.
+    pub firsts: Vec<(u8, u32, u16)>,
     #[serde(skip)]
     pub paths: Paths,
 }
 
-const SAVE_VERSION: u8 = 1;
+const SAVE_VERSION: u8 = 2;
 const SLOT: u32 = 0xF_FFFF;
 
-/// Share of the yearly crop growth in each season; averages 1.
-pub fn season_growth(tick: u32) -> f32 { [0.9, 1.3, 1.6, 0.2][(tick % YEAR / 90) as usize] }
+/// Crop growth now, for a place of the given mean warmth. The tropics grow all year,
+/// the middle latitudes live off summer and autumn, the far north has one short season.
+pub fn season_growth(tick: u32, temp: f32) -> f32 {
+    let q = (tick % YEAR / 90) as usize;
+    let mix = |a: [f32; 4], b: [f32; 4], k: f32| a[q] + (b[q] - a[q]) * k.clamp(0.0, 1.0);
+    if temp < 0.45 { mix([0.3, 1.5, 0.9, 0.0], [0.9, 1.3, 1.6, 0.2], (temp - 0.12) / 0.33) } else { mix([0.9, 1.3, 1.6, 0.2], [1.0, 0.9, 1.1, 1.0], (temp - 0.45) / 0.35) }
+}
+
+/// Runs of zero bytes, common over the sea, become a zero and a count.
+fn squeeze(raw: &[u8], out: &mut Vec<u8>) {
+    let mut i = 0;
+    while i < raw.len() {
+        out.push(raw[i]);
+        if raw[i] == 0 {
+            let n = raw[i..].iter().take(255).take_while(|b| **b == 0).count();
+            out.push(n as u8);
+            i += n;
+        } else { i += 1; }
+    }
+}
+fn expand(data: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(data.len() * 2);
+    let mut i = 0;
+    while i < data.len() {
+        if data[i] == 0 { out.resize(out.len() + *data.get(i + 1)? as usize, 0); i += 2; } else { out.push(data[i]); i += 1; }
+        if out.len() > 1 << 28 { return None; }
+    }
+    Some(out)
+}
 
 impl Sim {
     pub fn new(mut cfg: Config) -> Sim {
-        cfg.width = cfg.width.clamp(80, 512);
-        cfg.height = cfg.height.clamp(60, 512);
+        cfg.width = cfg.width.clamp(80, 800);
+        cfg.height = cfg.height.clamp(60, 540);
         cfg.people = cfg.people.clamp(20, 2000);
         cfg.people_cap = cfg.people_cap.clamp(100, 20000);
         cfg.continents = cfg.continents.clamp(1, 12);
-        cfg.islands = cfg.islands.min(30);
+        cfg.islands = cfg.islands.min(60);
+        cfg.warmth = cfg.warmth.clamp(-0.3, 0.3);
+        cfg.ingenuity = cfg.ingenuity.clamp(0.0, 10.0);
         let mut rng = Rng::new(cfg.seed as u64);
         let world = World::generate(&cfg, &mut rng);
         let mut sim = Sim {
             cfg, tick: 0, rng, world, agents: vec![], free_agents: vec![], families: vec![], buildings: vec![], settlements: vec![],
             groups: vec![], nations: vec![], wars: vec![], bonds: BTreeMap::new(), droughts: vec![], events: vec![], next_event: 0,
-            history: vec![], totals: Totals::default(), living: 0, paths: Paths::default(),
+            history: vec![], totals: Totals::default(), living: 0, firsts: vec![], paths: Paths::default(),
         };
         sim.populate();
         sim
@@ -107,10 +145,11 @@ impl Sim {
         let start = self.log(What::WorldBegan, None, 0, |_| {});
         let bands = (self.cfg.people as usize / 20).max(1);
         let mut left = self.cfg.people as usize;
+        // Every sizeable land has its own first people; small islands wait to be found.
         for b in 0..bands {
             let size = left / (bands - b);
             left -= size;
-            let Some(site) = self.find_site(None, 1200) else { continue };
+            let Some(site) = self.find_site(None, 2500) else { continue };
             let mut ids = Vec::new();
             while ids.len() < size {
                 let family = self.new_family();
@@ -179,8 +218,8 @@ impl Sim {
         let t = self.tick;
         self.weather();
         let droughts = std::mem::take(&mut self.droughts);
-        let (w, growth) = (self.world.w, season_growth(t));
-        self.world.regrow(t, growth, &|i| {
+        let w = self.world.w;
+        self.world.regrow(t, &|i| {
             droughts.iter().filter(|d| {
                 let (dx, dy) = (i as i32 % w - d.tile as i32 % w, i as i32 / w - d.tile as i32 / w);
                 ((dx * dx + dy * dy) as f32) < d.radius * d.radius
@@ -211,9 +250,10 @@ impl Sim {
         // Checked monthly, spring and summer only.
         if t % 30 == 0 && t > YEAR * 3 && t % YEAR < 180 {
             let area = (self.world.w * self.world.h) as f32 / 38400.0;
-            if self.rng.chance(0.075 * self.cfg.disasters * area) {
+            if self.rng.chance((0.055 * self.cfg.disasters * area).min(0.9)) {
                 let tile = self.rng.below(self.world.biome.len());
-                if self.world.biome[tile].is_water() { return; }
+                // Hot lands dry out far more often than cool ones.
+                if self.world.biome[tile].is_water() || !self.rng.chance(0.35 + self.world.temp[tile]) { return; }
                 let radius = self.rng.range(16.0, 38.0);
                 let last = self.rng.range(150.0, 560.0) as u32;
                 let growth = self.rng.range(0.15, 0.45);
@@ -247,12 +287,18 @@ impl Sim {
 
     pub fn save(&self) -> Vec<u8> {
         let mut out = vec![b'W', b'S', SAVE_VERSION];
-        out.extend(postcard::to_allocvec(self).expect("simulation state is always serialisable"));
+        squeeze(&postcard::to_allocvec(self).expect("simulation state is always serialisable"), &mut out);
         out
     }
     pub fn load(bytes: &[u8]) -> Result<Sim, String> {
         match bytes {
-            [b'W', b'S', SAVE_VERSION, rest @ ..] => postcard::from_bytes(rest).map_err(|e| format!("damaged save: {e}")),
+            [b'W', b'S', SAVE_VERSION, rest @ ..] => {
+                let raw = expand(rest).ok_or("damaged save: too long")?;
+                let mut sim: Sim = postcard::from_bytes(&raw).map_err(|e| format!("damaged save: {e}"))?;
+                let c = &sim.cfg;
+                if c.width > 800 || c.height > 540 || !sim.world.restore(&sim.cfg) { return Err("damaged save: map does not match".into()); }
+                Ok(sim)
+            }
             [b'W', b'S', v, ..] => Err(format!("unsupported save version {v}")),
             _ => Err("not a WorldSim save".into()),
         }

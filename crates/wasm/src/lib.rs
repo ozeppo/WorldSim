@@ -46,8 +46,8 @@ pub extern "C" fn step(n: u32) -> u32 { with(|a| a.sim.as_mut().map_or(0, |s| { 
 pub extern "C" fn hash() -> u64 { with(|a| a.sim.as_ref().map_or(0, |s| s.hash())) }
 
 #[no_mangle]
-pub extern "C" fn draw_tiles() -> usize {
-    with(|a| { let App { sim, tiles, land, .. } = a; if let Some(s) = sim { s.draw_tiles(tiles, land); } tiles.len() })
+pub extern "C" fn draw_tiles(show: u32) -> usize {
+    with(|a| { let App { sim, tiles, land, .. } = a; if let Some(s) = sim { s.draw_tiles(show, tiles, land); } tiles.len() })
 }
 #[no_mangle]
 pub extern "C" fn draw_agents(blend: f32) -> usize { floats(|s, o| s.draw_agents(blend, o)) }

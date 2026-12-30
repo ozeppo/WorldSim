@@ -29,6 +29,9 @@ button { background: none; border: 0; padding: 0; cursor: pointer; }
 .group [aria-checked=true], .group [aria-pressed=true] { background: var(--ink); color: var(--plum); }
 .group [aria-checked=true]:hover, .group [aria-pressed=true]:hover { background: var(--ink); color: var(--plum); }
 
+#layer { font: 700 16px var(--sans); color: var(--ink); background: var(--plum); border: 0; border-radius: 6px; padding: 0 12px; min-height: 44px; cursor: pointer; } #layer:hover { background: var(--plum2); }
+#legend { position: absolute; right: 0; top: 100%; margin-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; width: max-content; max-width: calc(100vw - 16px); background: var(--plum); border-radius: 6px; padding: 7px 12px; font-weight: 700; white-space: nowrap; } #legend .ramp { width: 120px; height: 12px; border-radius: 2px; } #legend[hidden] { display: none; }
+body:has(#panel:not([hidden])) #legend { right: 356px; top: 0; margin: 0; min-height: 44px; }
 aside { position: fixed; background: var(--plum); border-radius: 6px; width: 344px; display: flex; flex-direction: column; }
 #panel { right: 12px; top: 68px; bottom: 128px; } #inspect { left: 12px; top: 84px; max-height: calc(100% - 84px - 128px); }
 aside .body { overflow-y: auto; padding: 16px 16px 20px; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--plum3) transparent; }
@@ -72,6 +75,7 @@ label.check { display: flex; gap: 10px; align-items: center; min-height: 34px; m
 #veil { position: fixed; inset: 0; display: grid; place-items: center; background: #12455f; } #veil.thin { background: #12455f66; } #veil p { font: 800 34px/1.1 var(--serif); background: var(--plum); padding: 14px 24px 17px; border-radius: 6px; max-width: 86vw; }
 
 @media (max-width: 1020px) { #tools { top: 84px; left: 12px; right: auto; } #panel { top: 140px; } #inspect { top: 140px; max-height: calc(100% - 140px - 128px); } }
+@media (max-width: 1020px) { #legend, body:has(#panel:not([hidden])) #legend { right: auto; left: 0; top: 100%; margin-top: 8px; min-height: 0; } body:has(aside:not([hidden])) #legend { display: none; } }
 @media (max-width: 760px) {
   #head { left: 8px; top: 8px; right: 8px; max-width: none; } #date { min-width: 92px; padding: 7px 10px; } #date strong { font-size: 22px; } #stats { flex: 1; justify-content: space-between; padding: 7px 4px; } #stats div { padding: 0 6px; } #stats dd { font-size: 18px; }
   #stats .opt { display: none; }

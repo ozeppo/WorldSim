@@ -266,7 +266,7 @@ function speeds() {
   $('#play').setAttribute('aria-label', state.playing ? 'Pauza' : 'Wznów');
 }
 addEventListener('keydown', e => {
-  if ((e.target as HTMLElement).matches('input') || e.ctrlKey || e.metaKey || e.altKey) return;
+  if ((e.target as HTMLElement).matches('input, select') || e.ctrlKey || e.metaKey || e.altKey) return;
   const step = 60 / view.cam.scale, k = e.key;
   if (k === ' ' && !(e.target as HTMLElement).matches('button')) { e.preventDefault(); state.playing = !state.playing; speeds(); }
   else if ('1234'.includes(k)) { state.speed = +k - 1; state.playing = true; speeds(); }
@@ -280,7 +280,6 @@ document.addEventListener('click', async e => {
   const d = b.dataset;
   if (b.id === 'play') { state.playing = !state.playing; speeds(); }
   else if (d.speed) { state.speed = +d.speed; state.playing = true; speeds(); }
-  else if (d.layer) { view.layer = +d.layer; document.querySelectorAll<HTMLElement>('#layers button').forEach(x => x.setAttribute('aria-checked', String(x === b))); labels(true); }
   else if (d.tab) { state.tab = state.tab === d.tab ? null : d.tab as any; state.chain = null; if (innerWidth < 760) state.pick = null; $('#panel .body').replaceChildren(); panels(); }
   else if (b.classList.contains('close')) { if (b.parentElement!.id === 'panel') { state.tab = null; panels(); } else pick(null); }
   else if (d.town) pick({ kind: 'town', id: +d.town }, true);
@@ -298,6 +297,8 @@ document.addEventListener('click', async e => {
   else if (d.do === 'dice') { const i = $<HTMLInputElement>('#f-seed'); i.value = String(Math.floor(Math.random() * 1e6)); }
 });
 document.addEventListener('input', e => { const i = e.target as HTMLInputElement; if (i.type === 'range') i.parentElement!.querySelector('output')!.textContent = ui.shown(i.name, +i.value); });
+$('#layer').addEventListener('change', e => { view.layer = +(e.target as HTMLSelectElement).value; view.setTiles(engine, view.w, view.h); labels(true);
+  const l = $('#legend'); l.innerHTML = ui.legend(view.layer); l.hidden = !l.innerHTML; });
 document.addEventListener('submit', e => {
   e.preventDefault();
   const cfg = ui.read(e.target as HTMLFormElement);

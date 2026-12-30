@@ -220,16 +220,16 @@ impl Sim {
         if men.len() < 6 { return false; }
         for id in &men {
             let i = self.slot(*id).unwrap();
-            if !self.agents[i].weapon && self.settlements[from].stock[WEAPONS] >= 1.0 {
+            if self.agents[i].weapon <= 0.0 && self.settlements[from].stock[WEAPONS] >= 1.0 {
                 self.settlements[from].stock[WEAPONS] -= 1.0;
-                self.agents[i].weapon = true;
+                self.agents[i].weapon = self.settlements[from].grade[1].max(0.5);
             }
         }
         let mut cargo = [0.0; GOODS];
         cargo[FOOD] = (men.len() as f32 * 7.0).min(self.settlements[from].stock[FOOD] * 0.3);
         let (count, tile) = (men.len() as f32, self.settlements[from].tile);
         let target = self.settlements[to as usize].tile as usize;
-        let sea = self.world.land[tile as usize] != self.world.land[target];
+        let sea = if self.world.land[tile as usize] != self.world.land[target] { self.settlements[from].boat } else { 0 };
         if !self.depart(GroupKind::Army, from, to, target, men, cargo, sea, cause) { return false; }
         self.settlements[from].stock[FOOD] -= cargo[FOOD];
         self.log(What::ArmyMarched, cause, tile, |e| { e.n = n; e.s = from as u16; e.s2 = to; e.val = count; });

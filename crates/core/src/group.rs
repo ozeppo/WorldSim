@@ -6,12 +6,13 @@ use crate::Sim;
 
 impl Sim {
     /// Takes `ids` out of daily life and sends them off. False when there is no way there.
-    pub(crate) fn depart(&mut self, kind: GroupKind, from: usize, to: u16, target: usize, ids: Vec<Id>, cargo: [f32; GOODS], sea: bool, cause: Option<EventId>) -> bool {
+    pub(crate) fn depart(&mut self, kind: GroupKind, from: usize, to: u16, target: usize, ids: Vec<Id>, cargo: [f32; GOODS], sea: u8, cause: Option<EventId>) -> bool {
         let start = self.settlements[from].tile as usize;
-        let Some(path) = self.paths.find(&self.world, start, target, sea, 60000) else { return false };
+        let Some(path) = self.paths.find(&self.world, start, target, sea, 150000) else { return false };
         let (x, y) = self.world.xy(start);
+        let boat = crate::craft::sail(&self.settlements[from].best[crate::craft::BOAT].p);
         let g = Group {
-            alive: true, kind, from: from as u16, to, target: target as u32, tile: start as u32, path, mv: 0, sea, fx: x as f32, fy: y as f32,
+            alive: true, kind, from: from as u16, to, target: target as u32, tile: start as u32, path, mv: 0, sea, speed: boat.speed, safe: boat.safe, grade: self.settlements[from].grade, fx: x as f32, fy: y as f32,
             start_size: ids.len() as u32, members: ids.clone(), cargo, returning: false, relief: false, fighting: 0, defenders: 0, fallen: 0, cause,
         };
         // Reuse a slot only behind every live group, so "last" keeps meaning "newest".
@@ -52,7 +53,14 @@ impl Sim {
             self.fight(g);
         } else {
             let gr = &mut self.groups[g];
-            gr.mv += if gr.kind == GroupKind::Army { 13 } else { 11 };
+            let pace = if gr.kind == GroupKind::Army { 13 } else { 11 };
+            let off = self.world.off[gr.tile as usize];
+            if off > 0 {
+                // Far from shore a poor boat is a gamble.
+                let risk = 0.0006 * off as f32 * (1.0 - gr.safe) * (1.0 - gr.safe);
+                if self.rng.chance(risk) { return self.sink(g); }
+                gr.mv += (pace as f32 * gr.speed) as u32;
+            } else { gr.mv += pace; }
             let mut there = true;
             while let Some(&next) = gr.path.last() {
                 let (x, y) = self.world.xy(gr.tile as usize);
@@ -94,6 +102,15 @@ impl Sim {
         }
     }
 
+    fn sink(&mut self, g: usize) {
+        let (from, to, tile, cause) = { let x = &self.groups[g]; (x.from, x.to, x.tile, x.cause) };
+        let lost = self.groups[g].members.clone();
+        self.log(What::ShipLost, cause, tile, |e| { e.s = from; e.s2 = to; e.val = lost.len() as f32; });
+        self.totals.sea += lost.len() as u32;
+        for id in lost { if let Some(i) = self.slot(id) { self.kill(i); } }
+        self.disband(g);
+    }
+
     fn disband(&mut self, g: usize) {
         self.groups[g].alive = false;
         if self.groups[g].kind == GroupKind::Caravan {
@@ -123,7 +140,8 @@ impl Sim {
                 self.agents[i].tell(t, Life::Moved, s as u32);
             }
         }
-        for k in 0..GOODS { self.settlements[s].stock[k] += self.groups[g].cargo[k]; }
+        let (cargo, grade) = (self.groups[g].cargo, self.groups[g].grade);
+        self.store_all(s, cargo, grade);
         self.disband(g);
     }
 
@@ -134,9 +152,8 @@ impl Sim {
         self.groups[g].fighting = 0;
         if self.settlements[from].alive {
             self.groups[g].target = self.settlements[from].tile;
-            if let Some(p) = self.paths.find(&self.world, here, self.settlements[from].tile as usize, true, 60000) {
+            if let Some(p) = self.paths.find(&self.world, here, self.settlements[from].tile as usize, self.groups[g].sea, 150000) {
                 self.groups[g].path = p;
-                self.groups[g].sea = true;
                 return;
             }
         }
@@ -178,7 +195,12 @@ impl Sim {
                 let ids = std::mem::take(&mut self.groups[g].members);
                 let (cargo, cause) = (self.groups[g].cargo, self.groups[g].cause);
                 let parent = self.settlements[from].alive.then_some(from as u16);
-                self.found(target, ids, cargo, parent, cause);
+                let new_land = self.world.land[target];
+                let empty = !self.settlements.iter().any(|s| self.world.land[s.tile as usize] == new_land);
+                let grade = self.groups[g].grade;
+                let s = self.found(target, ids, cargo, parent, cause);
+                self.settlements[s].grade = grade;
+                if empty { self.log(What::Landfall, cause, target as u32, |e| { e.s = s as u16; e.s2 = from as u16; }); }
                 self.disband(g);
             }
             GroupKind::Migrants => {
@@ -212,15 +234,26 @@ impl Sim {
         }
     }
 
+    /// Adds goods to a warehouse, blending the grades of tools and weapons.
+    pub(crate) fn store_all(&mut self, s: usize, cargo: [f32; GOODS], grade: [f32; 2]) {
+        let town = &mut self.settlements[s];
+        for k in 0..2 {
+            let (old, new) = (town.stock[TOOLS + k], cargo[TOOLS + k]);
+            if new > 0.0 { town.grade[k] = (town.grade[k] * old + grade[k] * new) / (old + new); }
+        }
+        for k in 0..GOODS { town.stock[k] += cargo[k]; }
+    }
+
     fn barter(&mut self, g: usize, from: usize, to: usize) {
         let t = self.tick;
         let price = self.settlements[to].price;
         let mut value = 0.0;
         for k in 0..GOODS {
-            let n = std::mem::take(&mut self.groups[g].cargo[k]);
-            value += n * price[k];
-            self.settlements[to].stock[k] += n;
+            value += self.groups[g].cargo[k] * price[k];
         }
+        let (cargo, grade) = (std::mem::take(&mut self.groups[g].cargo), self.groups[g].grade);
+        self.store_all(to, cargo, grade);
+        self.groups[g].grade = self.settlements[to].grade;
         let relief = self.groups[g].relief;
         let key = Self::bond_key(from as u16, to as u16);
         let bond = self.bonds.entry(key).or_default();
@@ -250,6 +283,7 @@ impl Sim {
         if first { self.log(What::TradeOpened, None, tile, |e| { e.s = from as u16; e.s2 = to as u16; }); }
         for id in self.groups[g].members.clone() {
             if let Some(i) = self.slot(id) {
+                self.swap_ways(i, to);
                 self.agents[i].wealth += 6.0;
                 self.agents[i].skill[Action::Socialize as usize] = (self.agents[i].skill[Action::Socialize as usize] + 0.05).min(1.0);
                 if first { self.agents[i].tell(t, Life::Trade, to as u32); }

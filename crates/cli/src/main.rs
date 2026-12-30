@@ -7,6 +7,7 @@ const HELP: &str = "worldsim - run the simulation without a view
 
   worldsim [run]  --seed=N --years=N [--report=N] [--events=major|all|none] [--save=FILE] [--load=FILE]
   worldsim batch  --seeds=N --years=N     many worlds in parallel, one line each plus averages
+  worldsim arts   --seeds=N --years=N     when and in what order know-how appears, world by world
   worldsim map    --seed=N                print the terrain
 
 World options: --width --height --people --cap --continents --islands --land --rivers --forests
@@ -21,7 +22,7 @@ fn main() {
         let (k, v) = a.split_once('=').unwrap_or((&a, ""));
         macro_rules! num { () => { v.parse().unwrap_or_else(|_| fail(&format!("{k} needs a number, got '{v}'"))) } }
         match k {
-            "run" | "batch" | "map" => mode = k.into(),
+            "run" | "batch" | "map" | "arts" => mode = k.into(),
             "--help" | "-h" => return println!("{HELP}"),
             "--seed" => cfg.seed = num!(),
             "--years" => years = num!(),
@@ -40,6 +41,8 @@ fn main() {
             "--rivers" => cfg.rivers = num!(),
             "--forests" => cfg.forests = num!(),
             "--minerals" => cfg.minerals = num!(),
+            "--warmth" => cfg.warmth = num!(),
+            "--ingenuity" => cfg.ingenuity = num!(),
             "--productivity" => cfg.productivity = num!(),
             "--disasters" => cfg.disasters = num!(),
             "--no-war" => cfg.war = false,
@@ -50,6 +53,7 @@ fn main() {
     }
     match mode.as_str() {
         "map" => map(&Sim::new(cfg)),
+        "arts" => arts(cfg, seeds, years),
         "batch" => batch(cfg, seeds, years),
         _ => {
             let mut sim = match load {
@@ -102,7 +106,8 @@ fn describe(sim: &Sim, e: &Event) -> String {
     line
 }
 
-fn batch(cfg: Config, seeds: u32, years: u32) {
+/// Runs `seeds` worlds on all cores and returns what `look` reads off each, by seed.
+fn worlds<T: Send>(cfg: Config, seeds: u32, years: u32, look: impl Fn(&Sim, f64) -> T + Sync) -> Vec<(u32, T)> {
     let next = std::sync::atomic::AtomicU32::new(0);
     let rows = std::sync::Mutex::new(Vec::new());
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
@@ -111,30 +116,72 @@ fn batch(cfg: Config, seeds: u32, years: u32) {
             scope.spawn(|| loop {
                 let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if k >= seeds { break; }
-                let mut c = cfg.clone();
-                c.seed = cfg.seed + k;
-                let seed = c.seed;
-                let mut sim = Sim::new(c);
+                let seed = cfg.seed + k;
+                let mut sim = Sim::new(Config { seed, ..cfg.clone() });
                 let start = Instant::now();
                 for _ in 0..years * YEAR { sim.step(); }
-                let count = |w: What| sim.events.iter().filter(|e| e.what == w).count() as f64;
-                let last = sim.history.last().cloned().unwrap_or_default();
-                let peak = sim.history.iter().map(|h| h.people).max().unwrap_or(0);
-                let t = &sim.totals;
-                let row = [last.people as f64, peak as f64, last.settlements as f64, last.nations as f64, last.welfare as f64, last.food as f64,
-                    t.age as f64, t.hunger as f64, t.plague as f64, t.war as f64, t.caravans as f64, count(What::WarDeclared), count(What::Captured), count(What::FamineBegan),
-                    count(What::PlagueBegan), count(What::Seceded), count(What::Abandoned), (years * YEAR) as f64 / start.elapsed().as_secs_f64()];
+                let row = look(&sim, (years * YEAR) as f64 / start.elapsed().as_secs_f64());
                 rows.lock().unwrap().push((seed, row));
             });
         }
     });
     let mut rows = rows.into_inner().unwrap();
     rows.sort_by_key(|r| r.0);
-    let head = ["people", "peak", "towns", "nations", "welfare", "food/h", "d.age", "d.hung", "d.plag", "d.war", "carav", "wars", "captur", "famine", "plague", "seced", "aband", "ticks/s"];
+    rows
+}
+
+/// If know-how were scripted, every world would show the same order at about the same time.
+fn arts(cfg: Config, seeds: u32, years: u32) {
+    use worldsim_core::craft::*;
+    const NAMES: [&str; MARKS] = ["pots", "copper", "bronze", "iron", "steel", "sail", "opensea"];
+    let rows = worlds(cfg, seeds, years, |sim, _| {
+        let mut first = [None; MARKS];
+        for (m, t, _) in &sim.firsts { first[*m as usize] = Some(*t as f32 / YEAR as f32); }
+        let held: [usize; MARKS] = std::array::from_fn(|m| sim.settlements.iter().filter(|s| s.alive && s.marks >> m & 1 == 1).count());
+        let order: String = sim.firsts.iter().filter(|f| f.0 != POTTERY).map(|f| NAMES[f.0 as usize]).collect::<Vec<_>>().join(">");
+        // How many towns, ever, had copper or tin in the ground nearby.
+        let near = |g: usize| sim.settlements.iter().filter(|s| s.alive && s.lodes >> g & 1 == 1).count();
+        let heats: Vec<f32> = sim.settlements.iter().filter(|s| s.alive && s.best[FURNACE].score > 0.0).map(|s| heat(&s.best[FURNACE].p)).collect();
+        let (lo, hi) = heats.iter().fold((9999f32, 0f32), |a, h| (a.0.min(*h), a.1.max(*h)));
+        let offs = |e: What| sim.events.iter().filter(|x| x.what == e).count();
+        (first, held, order, [sim.living as usize, sim.settlements.iter().filter(|s| s.alive).count(), near(COPPER), near(TIN), near(IRON)], (lo, hi), [sim.totals.lost as usize, offs(What::ArtGone), offs(What::Landfall), offs(What::ShipLost)])
+    });
+    println!("{:>5} {}  people towns  Cu  Sn  Fe  heat lo..hi  lost gone land wreck", "seed", NAMES.map(|n| format!("{n:>11}")).join(""));
+    for (s, (first, held, _, t, h, l)) in &rows {
+        let cells: String = (0..MARKS).map(|m| first[m].map_or("          -".into(), |y| format!("{:>7.0}/{:<3}", y, held[m]))).collect();
+        println!("{s:>5} {cells}  {:>6} {:>5} {:>3} {:>3} {:>3}  {:>4.0}..{:<4.0}  {:>4} {:>4} {:>4} {:>4}", t[0], t[1], t[2], t[3], t[4], h.0, h.1, l[0], l[1], l[2], l[3]);
+    }
+    println!("\nyear first seen (quartiles), and share of worlds that got there:");
+    for m in 0..MARKS {
+        let mut y: Vec<f32> = rows.iter().filter_map(|r| r.1 .0[m]).collect();
+        y.sort_by(|a, b| a.total_cmp(b));
+        if y.is_empty() { println!("  {:<8} never", NAMES[m]); continue; }
+        let q = |p: f32| y[((y.len() - 1) as f32 * p) as usize];
+        println!("  {:<8} {:>4.0} | {:>4.0} {:>4.0} {:>4.0} | {:>4.0}   {:>3.0}%", NAMES[m], q(0.0), q(0.25), q(0.5), q(0.75), q(1.0), 100.0 * y.len() as f32 / rows.len() as f32);
+    }
+    let mut orders = std::collections::BTreeMap::new();
+    for r in &rows { *orders.entry(&r.1 .2).or_insert(0) += 1; }
+    let mut orders: Vec<_> = orders.into_iter().collect();
+    orders.sort_by_key(|o| std::cmp::Reverse(o.1));
+    println!("\n{} different orders (pottery left out); most common:", orders.len());
+    for (o, n) in orders.iter().take(8) { println!("  {n:>3}  {}", if o.is_empty() { "nothing" } else { o }); }
+}
+
+fn batch(cfg: Config, seeds: u32, years: u32) {
+    let rows = worlds(cfg, seeds, years, |sim, speed| {
+        let count = |w: What| sim.events.iter().filter(|e| e.what == w).count() as f64;
+        let last = sim.history.last().cloned().unwrap_or_default();
+        let peak = sim.history.iter().map(|h| h.people).max().unwrap_or(0);
+        let t = &sim.totals;
+        [last.people as f64, peak as f64, last.settlements as f64, last.nations as f64, last.welfare as f64, last.food as f64,
+            t.age as f64, t.hunger as f64, t.plague as f64, t.war as f64, t.cold as f64, t.sea as f64, t.caravans as f64, count(What::WarDeclared), count(What::Captured), count(What::FamineBegan),
+            count(What::PlagueBegan), count(What::Seceded), count(What::Abandoned), speed]
+    });
+    let head = ["people", "peak", "towns", "nations", "welfare", "food/h", "d.age", "d.hung", "d.plag", "d.war", "d.cold", "d.sea", "carav", "wars", "captur", "famine", "plague", "seced", "aband", "ticks/s"];
     println!("{:>5} {}", "seed", head.map(|h| format!("{h:>7}")).join(" "));
     for (s, r) in &rows { println!("{s:>5} {}", r.map(|v| format!("{v:>7.0}")).join(" ")); }
-    let mut mean = [0.0; 18];
-    for (_, r) in &rows { for k in 0..18 { mean[k] += r[k] / rows.len() as f64; } }
+    let mut mean = [0.0; 20];
+    for (_, r) in &rows { for k in 0..20 { mean[k] += r[k] / rows.len() as f64; } }
     println!("{:>5} {}", "mean", mean.map(|v| format!("{v:>7.0}")).join(" "));
 }
 
@@ -143,7 +190,7 @@ fn map(sim: &Sim) {
     for y in (0..w.h).step_by(3) {
         println!("{}", (0..w.w).step_by(2).map(|x| {
             let i = w.idx(x, y);
-            if sim.settlements.iter().any(|s| { let (a, b) = w.xy(s.tile as usize); a / 2 == x / 2 && b / 3 == y / 3 }) { '@' } else { b" .o~,\"-:&%_*n^"[w.biome[i] as usize] as char }
+            if sim.settlements.iter().any(|s| { let (a, b) = w.xy(s.tile as usize); a / 2 == x / 2 && b / 3 == y / 3 }) { '@' } else { b" .o~,\"-:&%_*n^#;=#"[w.biome[i] as usize] as char }
         }).collect::<String>());
     }
 }

@@ -18,7 +18,8 @@ impl Sim {
 
     /// Two RGBA layers per tile. Layer one: biome, height, tree cover, road.
     /// Layer two: owner code, nation code, soil, drought.
-    pub fn draw_tiles(&self, a: &mut Vec<u8>, b: &mut Vec<u8>) {
+    /// `show` picks the third byte of layer two: 0 soil, 1 climate, 2 furnaces, 3 boats, 4 what lies in the ground.
+    pub fn draw_tiles(&self, show: u32, a: &mut Vec<u8>, b: &mut Vec<u8>) {
         let w = &self.world;
         let n = w.biome.len();
         a.clear();
@@ -35,7 +36,15 @@ impl Sim {
             a.extend([w.biome[i] as u8, w.elev[i], trees, road]);
             let (o, nat) = if w.owner[i] == NO_OWNER { (0, 0) } else { codes[w.owner[i] as usize] };
             let dry = if self.droughts.is_empty() { 0 } else { ((1.0 - self.growth_at(i)) * 255.0) as u8 };
-            b.extend([o, nat, (w.soil[i] * 200.0) as u8, dry]);
+            let town = self.settlements.get(w.owner[i] as usize);
+            let third = match show {
+                1 => (w.temp[i] * 200.0).clamp(0.0, 255.0),
+                2 => town.filter(|t| t.best[0].score > 0.0).map_or(0.0, |t| ((crate::craft::heat(&t.best[0].p) - 520.0) / 860.0 * 200.0).clamp(1.0, 200.0)),
+                3 => town.filter(|t| t.boat > 0).map_or(0.0, |t| (t.boat as f32 * 25.0).min(200.0)),
+                4 => if w.ore[i] > 1.0 { w.lode[i] as f32 } else { 0.0 },
+                _ => w.soil[i] * 200.0,
+            };
+            b.extend([o, nat, third as u8, dry]);
         }
     }
 
@@ -92,6 +101,7 @@ impl Sim {
             "seed": self.cfg.seed, "wars": self.wars.iter().filter(|w| !w.over).map(|w| json!([w.a, w.b])).collect::<Vec<_>>(),
             "droughts": self.droughts.len(), "last_event": self.next_event,
             "totals": self.totals,
+            "arts": self.firsts.iter().map(|(m, t, s)| json!({"mark": m, "tick": t, "town": self.town_ref(*s), "held": self.settlements.iter().filter(|x| x.alive && x.marks >> m & 1 == 1).count()})).collect::<Vec<_>>(),
             "settlements": self.settlements.iter().filter(|s| s.alive).map(|s| {
                 let (x, y) = self.world.xy(s.tile as usize);
                 let capital = self.nations.get(s.nation as usize).is_some_and(|n| n.capital == s.id);
@@ -103,6 +113,16 @@ impl Sim {
                 json!({"id": n.id, "name": n.name, "hue": n.hue, "towns": towns.len(), "people": towns.iter().map(|s| s.members.len()).sum::<usize>()})
             }).collect::<Vec<_>>(),
         })
+    }
+
+    /// Furnace heat and boat qualities behind someone's way of working; null when unknown.
+    fn json_ways(w: &[crate::craft::Way; 2]) -> Value {
+        let b = crate::craft::sail(&w[1].p);
+        let pct = |p: &[f32; 4]| p.map(|v| (v * 100.0).round());
+        json!([
+            if w[0].score > 0.0 { json!({"p": pct(&w[0].p), "heat": crate::craft::heat(&w[0].p).round()}) } else { Value::Null },
+            if w[1].score > 0.0 { json!({"p": pct(&w[1].p), "safe": (b.safe * 100.0).round(), "speed": r1(b.speed), "off": crate::world::OFFSHORE[crate::craft::boat_level(&b) as usize]}) } else { Value::Null },
+        ])
     }
 
     fn town_ref(&self, s: u16) -> Value { self.settlements.get(s as usize).map_or(Value::Null, |x| json!({"id": s, "name": x.name, "alive": x.alive})) }
@@ -120,7 +140,7 @@ impl Sim {
             "ruler": self.nations.iter().find(|n| n.alive && n.ruler == id).map(|n| self.nation_ref(n.id)),
             "leader": self.settlements.get(a.settlement as usize).is_some_and(|s| s.leader == id),
             "needs": {"hunger": a.hunger.round(), "energy": a.energy.round(), "social": a.social.round(), "faith": a.faith.round(), "health": a.health.round()},
-            "sick": a.sick > 0.0, "home": a.home != NO_BUILDING, "wealth": a.wealth.round(), "pouch": r1(a.pouch), "tool": a.tool > 0.0, "weapon": a.weapon,
+            "sick": a.sick > 0.0, "home": a.home != NO_BUILDING, "wealth": a.wealth.round(), "pouch": r1(a.pouch), "tool": a.tool > 0.0, "weapon": a.weapon > 0.0, "ways": Self::json_ways(&a.ways),
             "bold": r1(a.bold * 10.0), "sociable": r1(a.sociable * 10.0),
             "action": a.task.action as u8, "stage": a.task.stage as u8, "cargo": r1(a.task.cargo), "good": a.task.good,
             "reason": {"score": r1(a.reason.score), "factors": a.reason.factors.iter().filter(|f| f.1.abs() > 0.5).map(|f| json!([f.0 as u8, r1(f.1)])).collect::<Vec<_>>(),
@@ -155,6 +175,7 @@ impl Sim {
             "famine": x.famine, "plague": x.plague, "drought": x.drought,
             "goods": (0..GOODS).map(|g| json!([r1(x.stock[g]), r1(x.target[g]), (x.price[g] * 100.0).round() / 100.0])).collect::<Vec<_>>(),
             "work": WORK.iter().map(|w| json!([*w as u8, x.workers[*w as usize], x.slots[*w as usize], (x.wage[*w as usize] * 100.0).round() / 100.0])).collect::<Vec<_>>(),
+            "ways": Self::json_ways(&x.best), "boat": x.boat, "marks": x.marks, "warmth": r1(self.world.temp[x.tile as usize] * 40.0 - 8.0), "freezing": x.freezing > 0.05, "lodes": x.lodes,
             "buildings": count, "sites": sites, "history": x.history,
             "plans": x.plans.iter().map(|p| json!([p.kind as u8, p.score.round(), p.why as u8])).collect::<Vec<_>>(),
             "near": x.near.iter().filter(|n| self.settlements[n.0 as usize].alive).map(|(o, d)| { let b = self.bonds.get(&Self::bond_key(s as u16, *o)).cloned().unwrap_or_default();

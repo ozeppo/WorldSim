@@ -1,8 +1,9 @@
 //! Individual lives: needs, decisions, work, marriage, birth and death.
 
+use crate::craft::*;
 use crate::model::*;
 use crate::names;
-use crate::world::NO_BUILDING;
+use crate::world::{Biome, NO_BUILDING};
 use crate::{season_growth, Sim, SLOT};
 
 /// Collects scored options and keeps the winner's reasons.
@@ -34,7 +35,12 @@ impl Choice {
 }
 
 pub(crate) fn good_of(a: Action) -> usize {
-    match a { Action::Chop => WOOD, Action::Quarry => STONE, Action::Mine => IRON, Action::Smith => TOOLS, _ => FOOD }
+    match a { Action::Chop => WOOD, Action::Quarry => STONE, Action::Mine => IRON, Action::Smith => TOOLS, Action::Dig => CLAY, Action::Trap => FURS, _ => FOOD }
+}
+
+/// What trappers and pickers bring home from a kind of land.
+pub(crate) fn wild_good(b: Biome) -> Option<usize> {
+    match b { Biome::Taiga | Biome::Tundra => Some(FURS), Biome::Jungle | Biome::Savanna => Some(SPICES), _ => None }
 }
 
 impl Sim {
@@ -59,7 +65,7 @@ impl Sim {
             settlement: NONE16, group: NONE16, home: NO_BUILDING, tile, mv: 0, path: vec![],
             fx: x as f32, fy: y as f32, pfx: x as f32, pfy: y as f32,
             hunger: r.range(5.0, 30.0), energy: r.range(60.0, 100.0), social: r.range(0.0, 60.0), faith: r.range(40.0, 90.0),
-            health: 100.0, sick: 0.0, immune_until: 0, pouch: 3.0, wealth: 5.0, tool: 0.0, weapon: false,
+            health: 100.0, sick: 0.0, immune_until: 0, pouch: 3.0, wealth: 5.0, tool: 0.0, tool_grade: 0.0, weapon: 0.0, ways: Default::default(),
             bold: r.f(), sociable: r.f(), skill: [0.0; ACTIONS], mother: NOBODY, father: NOBODY, parents: [NOBODY; 2], spouse: NOBODY, children: 0,
             friends: vec![], task: Task::default(), reason: Reason::default(), story: vec![(self.tick, Life::Born, NOBODY)],
         };
@@ -212,6 +218,8 @@ impl Sim {
             if self.agents[i].sick > 0.0 && !famished {
                 self.totals.plague += 1;
                 if s != NONE16 { self.settlements[s as usize].plague_deaths += 1; }
+            } else if self.agents[i].hunger < 70.0 && s != NONE16 && self.settlements[s as usize].freezing > 0.0 {
+                self.totals.cold += 1;
             } else {
                 self.totals.hunger += 1;
                 if s != NONE16 { self.settlements[s as usize].famine_deaths += 1; }
@@ -278,16 +286,16 @@ impl Sim {
             Action::Eat => centre,
             Action::Socialize => self.stroll(centre as usize, 4) as u32,
             Action::Pray => match self.pick_building(s, Kind::Shrine, false) { Some(b) => self.buildings[b].tile, None => return false },
-            Action::Forage | Action::Chop | Action::Quarry => {
+            Action::Forage | Action::Chop | Action::Quarry | Action::Dig | Action::Trap => {
                 let town = &self.settlements[s];
-                let list = match action { Action::Forage => &town.forage, Action::Chop => &town.chop, _ => &town.quarry };
+                let list = match action { Action::Forage => &town.forage, Action::Chop => &town.chop, Action::Dig => &town.dig, Action::Trap => &town.trap, _ => &town.quarry };
                 if list.is_empty() { return false; }
                 // The lists are sorted by distance; two draws favour nearer spots.
                 let k = self.rng.below(list.len()).min(self.rng.below(list.len()));
                 list[k].0
             }
-            Action::Farm | Action::Herd | Action::Mine | Action::Smith => {
-                let kind = match action { Action::Farm => Kind::Farm, Action::Herd => Kind::Pasture, Action::Mine => Kind::Mine, _ => Kind::Smithy };
+            Action::Farm | Action::Herd | Action::Mine | Action::Smith | Action::Fish => {
+                let kind = match action { Action::Fish => Kind::Port, Action::Farm => Kind::Farm, Action::Herd => Kind::Pasture, Action::Mine => Kind::Mine, _ => Kind::Smithy };
                 let Some(b) = self.pick_building(s, kind, true) else { return false };
                 building = b as u32;
                 let tile = self.buildings[b].tile as usize;
@@ -302,7 +310,7 @@ impl Sim {
             }
         };
         let from = self.agents[i].tile as usize;
-        let Some(path) = self.paths.find(&self.world, from, target as usize, false, 4000) else { return false };
+        let Some(path) = self.paths.find(&self.world, from, target as usize, 0, 4000) else { return false };
         if building != NO_BUILDING { self.buildings[building as usize].workers += 1; }
         self.settlements[s].workers[action as usize] += 1;
         let a = &mut self.agents[i];
@@ -342,7 +350,7 @@ impl Sim {
         while let Some(&next) = a.path.last() {
             let (x, y) = self.world.xy(a.tile as usize);
             let (nx, ny) = self.world.xy(next as usize);
-            let mut cost = self.world.cost(next as usize, false).unwrap_or(10);
+            let mut cost = self.world.cost(next as usize, 0).unwrap_or(10);
             if x != nx && y != ny { cost = cost * 14 / 10; }
             if a.mv < cost {
                 let k = a.mv as f32 / cost as f32;
@@ -380,7 +388,8 @@ impl Sim {
             Action::Pray => 10,
             Action::Play => 6 + self.rng.below(14) as i16,
             Action::Forage => 8,
-            Action::Chop | Action::Quarry => 12,
+            Action::Chop | Action::Quarry | Action::Dig | Action::Trap => 12,
+            Action::Fish => 14,
             Action::Mine => 14,
             _ => 20,
         };
@@ -401,7 +410,8 @@ impl Sim {
         if a.tool <= 0.0 && town.stock[TOOLS] >= 1.0 && a.wealth >= town.price[TOOLS] * 0.5 {
             town.stock[TOOLS] -= 1.0;
             a.wealth = (a.wealth - town.price[TOOLS]).max(0.0);
-            a.tool = 900.0;
+            a.tool = 700.0 + 200.0 * town.grade[0];
+            a.tool_grade = town.grade[0];
         }
     }
 
@@ -410,8 +420,10 @@ impl Sim {
         let task = self.agents[i].task.clone();
         let n = task.action as usize;
         let tile = task.target as usize;
-        let tooled = self.agents[i].tool > 0.0;
-        let craft = (0.75 + self.agents[i].skill[n] * 0.7) * if tooled { 1.35 } else { 1.0 } * self.cfg.productivity;
+        let grip = if self.agents[i].tool > 0.0 { 0.10 + 0.24 * self.agents[i].tool_grade } else { 0.0 };
+        // In the fiercest heat people rest through the middle of the day.
+        let swelter = 1.0 - (self.world.warmth(tile, t) - 0.98).clamp(0.0, 0.3);
+        let craft = (0.75 + self.agents[i].skill[n] * 0.7) * (1.0 + grip) * swelter * self.cfg.productivity;
         let mut yielded = 0.0;
         match task.action {
             Action::Eat => self.visit_store(i, s),
@@ -430,7 +442,7 @@ impl Sim {
                 self.world.stone[tile] -= yielded;
             }
             Action::Farm if self.buildings[task.building as usize].kind == Kind::Farm => {
-                let growth = season_growth(t) * self.growth_at(tile);
+                let growth = season_growth(t, self.world.temp[tile]) * self.growth_at(tile);
                 let mut soil = 0.0;
                 let base = self.buildings[task.building as usize].tile as usize;
                 for k in [0, 1, self.world.w as usize, self.world.w as usize + 1] {
@@ -444,26 +456,41 @@ impl Sim {
                 yielded = 5.0 * craft * (0.45 + self.world.soil[tile].min(0.7)) * growth;
             }
             Action::Mine => {
-                let mut left = 6.0 * craft;
-                let near: Vec<usize> = self.world.tiles_near(tile, 2).filter(|j| self.world.iron[*j] > 0.0).collect();
-                for j in near {
-                    let take = left.min(self.world.iron[j]);
-                    self.world.iron[j] -= take;
-                    left -= take;
-                    yielded += take;
-                }
-            }
-            Action::Smith => {
-                // The smith makes whichever of tools and weapons the settlement values more.
-                let town = &mut self.settlements[s];
-                let good = if town.price[WEAPONS] > town.price[TOOLS] { WEAPONS } else { TOOLS };
-                let made = (2.0 * craft).min(town.stock[IRON] / 1.5).min(town.stock[WOOD]);
-                if made > 0.2 {
-                    town.stock[IRON] -= made * 1.5;
-                    town.stock[WOOD] -= made;
-                    yielded = made;
+                // Miners follow whichever ore around the shaft fetches the most.
+                let near: Vec<usize> = self.world.tiles_near(tile, 3).filter(|j| self.world.ore[*j] > 0.0 && ORES.contains(&(self.world.lode[*j] as usize))).collect();
+                let price = self.settlements[s].price;
+                if let Some(good) = near.iter().map(|j| self.world.lode[*j] as usize).max_by(|a, b| price[*a].total_cmp(&price[*b]).then(a.cmp(b))) {
+                    let mut left = if good == GOLD { 2.0 } else { 6.0 } * craft;
+                    for j in near {
+                        if self.world.lode[j] as usize != good { continue; }
+                        let take = left.min(self.world.ore[j]);
+                        self.world.ore[j] -= take;
+                        left -= take;
+                        yielded += take;
+                    }
                     self.agents[i].task.good = good as u8;
                 }
+            }
+            Action::Dig => {
+                yielded = (7.0 * craft).min(self.world.ore[tile]);
+                self.world.ore[tile] -= yielded;
+                self.agents[i].task.good = self.world.lode[tile];
+            }
+            Action::Trap => {
+                // Furs and spices come from the wild, which feeds fewer foragers afterwards.
+                yielded = (0.55 * self.world.food[tile] * craft).min(3.5);
+                self.world.food[tile] = (self.world.food[tile] - yielded).max(0.0);
+                self.agents[i].task.good = wild_good(self.world.biome[tile]).unwrap_or(FURS) as u8;
+            }
+            Action::Fish => {
+                self.practise(i, s, BOAT);
+                let boat = sail(&self.agents[i].ways[BOAT].p);
+                let ice = if self.world.warmth(tile, t) < 0.12 { 0.3 } else { 1.0 };
+                yielded = 6.6 * craft * boat.catch * ice * self.world.fish(tile);
+            }
+            Action::Smith => {
+                self.practise(i, s, FURNACE);
+                yielded = self.fire(i, s, craft);
             }
             Action::Build => self.raise(task.building as usize, 20.0 * craft),
             _ => {}
@@ -482,13 +509,58 @@ impl Sim {
             }
             a.task.cargo = yielded;
             let from = a.tile as usize;
-            if let Some(path) = self.paths.find(&self.world, from, self.settlements[s].tile as usize, false, 6000) {
+            if let Some(path) = self.paths.find(&self.world, from, self.settlements[s].tile as usize, 0, 6000) {
                 self.agents[i].path = path;
                 self.agents[i].task.stage = Stage::Returning;
                 return;
             }
         }
         self.leave_work(i);
+    }
+
+    /// One firing of the furnace: pots, tools or weapons, whichever is worth most right now.
+    fn fire(&mut self, i: usize, s: usize, craft: f32) -> f32 {
+        let way = self.agents[i].ways[FURNACE].p;
+        let have = self.at_hand(s);
+        let metal = best_metal(&way, have);
+        let pots = pot_quality(heat(&way));
+        let town = &mut self.settlements[s];
+        let p = town.price;
+        let enough = |used: &[(usize, f32); 2], per: f32| used.iter().filter(|u| u.1 > 0.0).fold(9.0f32, |m, u| m.min(town.stock[u.0] / (u.1 * per)));
+        let mut best = (0.4, POTS, 0.0, 0.0, [(STONE, 0.0); 2], 0u8);
+        let clay = [(CLAY, 1.0), (CLAY, 0.0)];
+        let n = (3.4 * craft * pots).min(enough(&clay, 2.0));
+        if n > 0.2 { best = (n * p[POTS] - n * 2.0 * p[CLAY], POTS, n, 1.0, clay, 0); }
+        for good in [TOOLS, WEAPONS] {
+            // Flint and stone need no furnace at all.
+            let flint = [(STONE, 1.0), (STONE, 0.0)];
+            let n = (1.6 * craft).min(enough(&flint, 1.5));
+            let gain = n * p[good] * 0.7 - n * 1.5 * p[STONE];
+            if n > 0.2 && gain > best.0 { best = (gain, good, n, 0.6, flint, 99); }
+            if let Some(m) = metal {
+                let n = (2.2 * craft * m.yields).min(enough(&m.used, 1.5));
+                let gain = n * p[good] * (0.5 + 0.5 * m.quality) - n * 1.5 * m.used.iter().map(|u| u.1 * p[u.0]).sum::<f32>() * 0.5;
+                if n > 0.2 && gain > best.0 { best = (gain, good, n, m.quality, m.used, m.mark); }
+            }
+        }
+        let (_, good, n, grade, used, mark) = best;
+        let fuel = n * 0.8;
+        if n <= 0.2 || town.stock[WOOD] < fuel { return 0.0; }
+        town.stock[WOOD] -= fuel;
+        for (g, share) in used { town.stock[g] = (town.stock[g] - n * share * if good == POTS { 2.0 } else { 1.5 }).max(0.0); }
+        self.agents[i].task.good = good as u8;
+        if good != POTS {
+            let k = good - TOOLS;
+            let old = town.stock[good];
+            town.grade[k] = (town.grade[k] * old + grade * n) / (old + n);
+        }
+        // Only now, with the thing in hand, does anyone have a name for it.
+        if good == POTS { if pots > 0.45 { self.mark(s, POTTERY); } } else if mark != 99 {
+            self.mark(s, mark);
+            if mark == BRONZE { self.mark(s, SMELTING); }
+            if mark == STEEL { self.mark(s, IRONWORK); }
+        }
+        n
     }
 
     /// Two people of the same settlement talk; friendships and marriages start here.

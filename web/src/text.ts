@@ -1,15 +1,15 @@
 // All wording lives here. The simulation only sends codes, names and numbers.
 export const YEAR = 360;
 export const SEASONS = ['wiosna', 'lato', 'jesień', 'zima'];
-export const GOODS = ['Żywność', 'Drewno', 'Kamień', 'Żelazo', 'Narzędzia', 'Broń'];
-const CARRY = ['żywność', 'drewno', 'kamień', 'żelazo', 'narzędzia', 'broń'];
-export const KINDS = ['Magazyn', 'Dom', 'Pole', 'Pastwisko', 'Kopalnia', 'Kuźnia', 'Świątynia', 'Port', 'Zamek'];
+export const GOODS = ['Żywność', 'Drewno', 'Kamień', 'Żelazo', 'Narzędzia', 'Broń', 'Glina', 'Miedź', 'Cyna', 'Sól', 'Złoto', 'Garnki', 'Futra', 'Przyprawy'];
+const CARRY = ['żywność', 'drewno', 'kamień', 'żelazo', 'narzędzia', 'broń', 'glinę', 'miedź', 'cynę', 'sól', 'złoto', 'garnki', 'futra', 'przyprawy'];
+export const KINDS = ['Magazyn', 'Dom', 'Pole', 'Pastwisko', 'Kopalnia', 'Warsztat', 'Świątynia', 'Przystań', 'Zamek'];
 export const KIND_ART = ['warehouse', 'house2', 'field_ripe', 'pasture', 'mine', 'smithy', 'shrine', 'port', 'castle'];
-export const WORK: Record<number, string> = { 3: 'Zbieractwo', 4: 'Uprawa', 5: 'Hodowla', 6: 'Wyrąb', 7: 'Kamieniarstwo', 8: 'Górnictwo', 9: 'Kowalstwo', 10: 'Budowa' };
+export const WORK: Record<number, string> = { 3: 'Zbieractwo', 4: 'Uprawa', 5: 'Hodowla', 6: 'Wyrąb', 7: 'Kamieniarstwo', 8: 'Górnictwo', 9: 'Rzemiosło', 10: 'Budowa', 15: 'Rybołówstwo', 16: 'Glina i sól', 17: 'Łowy i zbiory' };
 const DOING: Record<number, [string, string]> = {
   0: ['Zastanawia się, co dalej', 'nic nie robić'], 1: ['Odpoczywa', 'odpocząć'], 2: ['Idzie zjeść do magazynu', 'zjeść'], 3: ['Zbiera dziką żywność', 'zbierać żywność'], 4: ['Pracuje na polu', 'pracować na polu'],
-  5: ['Pilnuje stada', 'zająć się stadem'], 6: ['Ścina drzewa', 'ścinać drzewa'], 7: ['Łupie kamień', 'łupać kamień'], 8: ['Wydobywa żelazo', 'wydobywać żelazo'], 9: ['Pracuje w kuźni', 'kuć'],
-  10: ['Buduje', 'budować'], 11: ['Spotyka się z ludźmi', 'spotkać się z kimś'], 12: ['Modli się', 'pomodlić się'], 13: ['Bawi się', 'pobawić się'], 14: ['W drodze', 'podróżować'],
+  5: ['Pilnuje stada', 'zająć się stadem'], 6: ['Ścina drzewa', 'ścinać drzewa'], 7: ['Łupie kamień', 'łupać kamień'], 8: ['Wydobywa rudę', 'wydobywać rudę'], 9: ['Pracuje przy piecu', 'pracować przy piecu'],
+  10: ['Buduje', 'budować'], 11: ['Spotyka się z ludźmi', 'spotkać się z kimś'], 12: ['Modli się', 'pomodlić się'], 13: ['Bawi się', 'pobawić się'], 14: ['W drodze', 'podróżować'], 15: ['Łowi ryby', 'łowić ryby'], 16: ['Kopie glinę lub sól', 'kopać glinę lub sól'], 17: ['Poluje i zbiera w dziczy', 'ruszyć w dzicz'],
 };
 export const wish = (a: number) => DOING[a]?.[1] ?? '';
 export function doing(a: any): string {
@@ -22,7 +22,17 @@ export function doing(a: any): string {
   return DOING[a.action][0];
 }
 export const FACTORS = ['Codzienność', 'Głód', 'Zmęczenie', 'Potrzeba towarzystwa', 'Wątpliwości', 'Zapotrzebowanie osady', 'Umiejętności', 'Inni już to robią', 'Przyzwyczajenie', 'Nastrój'];
-export const WHY = ['brakuje dachu nad głową', 'żywność jest droga', 'kamień jest drogi', 'żelazo jest drogie', 'narzędzia są drogie', 'ludzie potrzebują wiary', 'morze otwiera handel', 'trzeba się bronić'];
+export const WHY = ['brakuje dachu nad głową', 'żywność jest droga', 'kamień jest drogi', 'rudy są drogie', 'narzędzia są drogie', 'ludzie potrzebują wiary', 'morze otwiera handel', 'trzeba się bronić'];
+
+/** Names given to results after the fact; the simulation itself knows only numbers. */
+export const ARTS = ['ceramika', 'wytop miedzi', 'brąz', 'żelazo', 'stal', 'żagle', 'żegluga pełnomorska'];
+export const ART_ART = ['pot', 'ingot', 'ingot', 'ingot', 'ingot', 'boat', 'boat'];
+export const ART_TINT: ([string, string] | null)[] = [null, ['#d9774a', '#a8522f'], ['#d8a53f', '#a57726'], ['#8d8f9c', '#666875'], ['#c9d6e2', '#93a3b3'], null, null];
+const BORN = [(s: string) => `W osadzie ${s} wypalają pierwsze na świecie dobre garnki`, (s: string) => `W piecu osady ${s} pierwszy raz na świecie topi się miedź`, (s: string) => `W osadzie ${s} powstaje pierwszy na świecie brąz`,
+  (s: string) => `W osadzie ${s} powstaje pierwsze na świecie żelazo`, (s: string) => `W osadzie ${s} powstaje pierwsza na świecie stal`, (s: string) => `Łodzie osady ${s} jako pierwsze na świecie łapią wiatr w żagle`, (s: string) => `Łodzie osady ${s} jako pierwsze na świecie wypływają na pełne morze`];
+/** What a furnace this hot is good for. */
+export const furnace = (h: number) => h < 700 ? 'daje kruche garnki' : h < 1085 ? 'daje dobre garnki, za zimny na metale' : h < 1210 ? 'topi miedź' : 'daje żelazo';
+export const reach = (off: number) => off <= 1 ? 'trzymają się brzegu' : `odpływają do ${off} pól od brzegu`;
 
 export const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 export const num = (n: number) => Math.round(n).toLocaleString('pl-PL');
@@ -69,6 +79,12 @@ export function event(e: any): { tone: 'good' | 'bad' | 'war' | 'plain'; art: st
     RulerDied: () => ['plain', 'elder', `Umiera głowa narodu ${n} po ${plural(v, 'roku', 'latach', 'latach')} rządów`],
     RulerCrowned: () => ['plain', 'capital', v ? `W narodzie ${n} władzę dziedziczy ${who}` : `W narodzie ${n} władzę przejmuje nowy ród. Na czele: ${who}`],
     Built: () => ['good', KIND_ART[v], `W osadzie ${s} staje ${KINDS[v]?.toLowerCase()}`],
+    ArtBorn: () => ['good', ART_ART[v], BORN[v](s)],
+    ArtSpread: () => ['good', ART_ART[v], `Nowa umiejętność w osadzie ${s}: ${ARTS[v]}`],
+    ArtLost: () => ['bad', 'ruin', `W osadzie ${s} przepada umiejętność: ${ARTS[v]}`],
+    ArtGone: () => ['bad', 'ruin', `Świat zapomina umiejętność: ${ARTS[v]}. Ostatnia znała ją osada ${s}`],
+    Landfall: () => ['good', 'boat', `Ludzie z osady ${s2} docierają na bezludny ląd i zakładają osadę ${s}`],
+    ShipLost: () => ['bad', 'boat', `Łódź z osady ${s} ginie na morzu, tonie ${people(v)}`],
     Milestone: () => ['good', 'house3', `Osada ${s} liczy już ${people(v)}`],
   };
   const [tone, art, html] = E[e.what]?.() ?? ['plain', 'banner', esc(e.what)];
@@ -76,7 +92,7 @@ export function event(e: any): { tone: 'good' | 'bad' | 'war' | 'plain'; art: st
 }
 const SHORT: Record<string, string> = {
   DroughtBegan: 'susza', FamineBegan: 'głód', PlagueBegan: 'zaraza', WarDeclared: 'wojna', BattleWon: 'przegrana obrona', BattleLost: 'odparty atak', Captured: 'podbój', Seceded: 'secesja', SettlersLeft: 'wyprawa osadników',
-  RulerDied: 'śmierć władcy', RulerCrowned: 'zmiana dynastii', PlagueEnded: 'niedawna zaraza', Founded: 'rozłam osady', WorldBegan: 'początek świata',
+  RulerDied: 'śmierć władcy', RulerCrowned: 'zmiana dynastii', PlagueEnded: 'niedawna zaraza', Founded: 'założenie osady', WorldBegan: 'początek świata',
 };
 export const cause = (e: any) => e ? `${SHORT[e.what] ?? 'wcześniejsze zdarzenie'}${e.s && e.what !== 'WorldBegan' ? ` (${esc(e.s.name)})` : ''}` : '';
 

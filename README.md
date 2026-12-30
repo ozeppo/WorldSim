@@ -20,6 +20,7 @@ Console:
 ```bash
 cargo run --release -p worldsim-cli -- --seed=4 --years=200 --events=major
 cargo run --release -p worldsim-cli -- batch --seeds=24 --years=100   # many worlds in parallel, for balancing
+cargo run --release -p worldsim-cli -- arts --seeds=100 --years=200   # is it a simulation or a script? when and in what order know-how appears
 cargo run --release -p worldsim-cli -- --help
 ```
 
@@ -35,9 +36,12 @@ npm run test:browser                    # drives the built page; needs Playwrigh
 
 One tick is a day, 360 ticks a year.
 
-- **Land.** Continents, ridged mountain chains, rivers that always drain to the sea, climate by latitude. Farming wears soil out, fallow restores it. Droughts strike regions.
+- **Land.** Frozen poles, a wet equator, dry subtropics. Winds carry rain inland and mountains cast a dry shadow. Rivers always drain to the sea. Farming wears soil out, fallow restores it. Droughts strike regions, hot ones most often; in cold lands people burn wood through the winter or freeze.
+- **Resources.** Fourteen goods. Copper, tin, iron, gold, salt and clay each have their own provinces, so few lands have everything. Furs come from the north, spices from the tropics, fish from any shore.
 - **People** have needs, traits and skills partly inherited, a family, friends and a life story. A decision is a sum of named factors (hunger, demand, skill, crowding...), and the last one is kept, so the view can always answer "why?".
 - **Settlements** steer nobody. Each has a warehouse and prices that rise with scarcity; the price of a good sets the pull of the work that makes it. Food spoils, so a store does not outlast a bad year.
+- **Know-how** is never unlocked. Everyone who works a furnace or a boat has their own way of doing it: four numbers, turned into heat, seaworthiness and speed by simple physics (`craft.rs`). People copy whoever seems good at it, copies are imperfect, small trials are kept if they seem to help, travellers carry ways abroad, and what nobody practises dies out. "Bronze" and "sailing" are names the chronicle gives to results after they appear.
+- **The sea.** How far from shore a boat dares go decides which coasts are within reach. Poor boats sink, along with what their crews knew.
 - **Movement.** Settlers, migrating families, caravans and armies are real groups on the map. Roads appear where people walk.
 - **Nations** form around strong settlements, pass the crown within a family, strain with distance and size, and lose provinces to unrest. Hunger, border friction, grudges and a bold ruler lead to war; trade and weariness hold it back.
 - **Chronicle.** Events remember their cause: drought, famine, war, the fall of a nation. The view shows the chain in both directions.

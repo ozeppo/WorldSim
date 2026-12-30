@@ -63,9 +63,11 @@ async function desktop() {
   await p.evaluate(() => { worldsim.state.playing = false; });
   assert.ok(await p.evaluate(() => worldsim.engine.tick) >= tick);
 
-  await press(p, '[data-layer="2"]');
-  await p.evaluate(() => { const v = worldsim.view; v.cam.scale = 5; v.cam.x = 120; v.cam.y = 88; });
-  await shot(p, 'nations');
+  await p.evaluate(() => { const v = worldsim.view; worldsim.state.tab = worldsim.state.pick = null; v.cam.scale = 2.6; v.cam.x = 240; v.cam.y = 160; });
+  for (const [v, name] of [['0', 'terrain'], ['2', 'nations'], ['3', 'climate'], ['5', 'furnaces']]) { await p.selectOption('#layer', v); await shot(p, name); }
+  await p.selectOption('#layer', '4');
+  await p.evaluate(() => { worldsim.view.cam.scale = 14; });
+  await shot(p, 'lodes');
 }
 async function phone() {
   const p = await open({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 1, hasTouch: true, isMobile: true });

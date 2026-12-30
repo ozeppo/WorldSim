@@ -14,7 +14,7 @@ async function fetchModule(): Promise<ArrayBuffer | Uint8Array> {
 
 export interface Config {
   seed: number; width: number; height: number; continents: number; islands: number; land_share: number; rivers: number; forests: number; minerals: number;
-  people: number; people_cap: number; productivity: number; disasters: number; disease: boolean; trade: boolean; war: boolean;
+  people: number; people_cap: number; productivity: number; warmth: number; ingenuity: number; disasters: number; disease: boolean; trade: boolean; war: boolean;
 }
 
 export class Engine {
@@ -50,8 +50,8 @@ export class Engine {
   agentAt(x: number, y: number, r: number): number | null { const id = this.x.agent_at(x, y, r) >>> 0; return id === 0xffffffff ? null : id; }
   /** Views into WASM memory; valid only until the next call. */
   floats(what: 'agents' | 'buildings' | 'groups', ...a: number[]) { const n = this.x['draw_' + what](...a); return new Float32Array(this.x.memory.buffer, this.x.floats_ptr(), n); }
-  tiles(): [Uint8Array, Uint8Array] {
-    const n = this.x.draw_tiles();
+  tiles(show: number): [Uint8Array, Uint8Array] {
+    const n = this.x.draw_tiles(show);
     return [new Uint8Array(this.x.memory.buffer, this.x.tiles_ptr(), n), new Uint8Array(this.x.memory.buffer, this.x.land_ptr(), n)];
   }
 }

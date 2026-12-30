@@ -27,10 +27,9 @@ impl Paths {
     }
 
     /// Steps from `a` to `b` in reverse order (pop to walk), or `None` when out of reach.
-    pub fn find(&mut self, world: &World, a: usize, b: usize, sea: bool, budget: u32) -> Option<Vec<u32>> {
+    pub fn find(&mut self, world: &World, a: usize, b: usize, boat: u8, budget: u32) -> Option<Vec<u32>> {
         if a == b { return Some(Vec::new()); }
-        world.cost(b, sea)?;
-        if !sea && world.land[a] != world.land[b] { return None; }
+        if !world.connected(a, b, boat) { return None; }
         self.begin(world.biome.len());
         let (bx, by) = world.xy(b);
         let guess = |i: usize| {
@@ -59,7 +58,7 @@ impl Paths {
             for (k, (dx, dy)) in DIRS.iter().enumerate() {
                 if !world.inside(x + dx, y + dy) { continue; }
                 let j = world.idx(x + dx, y + dy);
-                let Some(c) = world.cost(j, sea) else { continue };
+                let Some(c) = world.cost(j, boat) else { continue };
                 let g = self.cost[i] + if k < 4 { c } else { c * 14 / 10 };
                 if self.seen[j] != self.stamp || g < self.cost[j] {
                     self.seen[j] = self.stamp;
@@ -86,7 +85,7 @@ impl Paths {
             for (k, (dx, dy)) in DIRS.iter().enumerate() {
                 if !world.inside(x + dx, y + dy) { continue; }
                 let j = world.idx(x + dx, y + dy);
-                let Some(c) = world.cost(j, false) else { continue };
+                let Some(c) = world.cost(j, 0) else { continue };
                 let ng = g + if k < 4 { c } else { c * 14 / 10 };
                 if ng <= max && (self.seen[j] != self.stamp || ng < self.cost[j]) {
                     self.seen[j] = self.stamp;

@@ -10,22 +10,31 @@ pub const NOBODY: Id = u32::MAX;
 pub const YEAR: u32 = 360;
 pub const ADULT: f32 = 14.0;
 
-pub const GOODS: usize = 6;
+pub const GOODS: usize = 14;
 pub const FOOD: usize = 0;
 pub const WOOD: usize = 1;
 pub const STONE: usize = 2;
 pub const IRON: usize = 3;
 pub const TOOLS: usize = 4;
 pub const WEAPONS: usize = 5;
+pub const CLAY: usize = 6;
+pub const COPPER: usize = 7;
+pub const TIN: usize = 8;
+pub const SALT: usize = 9;
+pub const GOLD: usize = 10;
+pub const POTS: usize = 11;
+pub const FURS: usize = 12;
+pub const SPICES: usize = 13;
+pub const ORES: [usize; 4] = [IRON, COPPER, TIN, GOLD];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum Action {
     #[default]
-    Idle, Rest, Eat, Forage, Farm, Herd, Chop, Quarry, Mine, Smith, Build, Socialize, Pray, Play, Travel,
+    Idle, Rest, Eat, Forage, Farm, Herd, Chop, Quarry, Mine, Smith, Build, Socialize, Pray, Play, Travel, Fish, Dig, Trap,
 }
-pub const ACTIONS: usize = 15;
-pub const WORK: [Action; 8] = [Action::Forage, Action::Farm, Action::Herd, Action::Chop, Action::Quarry, Action::Mine, Action::Smith, Action::Build];
+pub const ACTIONS: usize = 18;
+pub const WORK: [Action; 11] = [Action::Forage, Action::Farm, Action::Herd, Action::Chop, Action::Quarry, Action::Mine, Action::Smith, Action::Build, Action::Fish, Action::Dig, Action::Trap];
 
 /// What pushed a decision up or down. The UI turns these into sentences.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -89,7 +98,11 @@ pub struct Agent {
     pub pouch: f32,
     pub wealth: f32,
     pub tool: f32,
-    pub weapon: bool,
+    pub tool_grade: f32,
+    /// Grade of the weapon carried, 0 without one.
+    pub weapon: f32,
+    /// Know-how: furnaces and boats.
+    pub ways: [crate::craft::Way; 2],
     pub bold: f32,
     pub sociable: f32,
     pub skill: [f32; ACTIONS],
@@ -113,7 +126,7 @@ impl Agent {
     }
     /// A name that stays readable after death: family, sex and first name in one number.
     pub fn code(&self) -> u32 { self.family << 8 | (self.female as u32) << 7 | self.name as u32 }
-    pub fn might(&self) -> f32 { (0.5 + self.bold) * (self.health / 100.0) * if self.weapon { 2.0 } else { 1.0 } }
+    pub fn might(&self) -> f32 { (0.5 + self.bold) * (self.health / 100.0) * (1.0 + self.weapon) }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -126,25 +139,29 @@ pub const KINDS: [Kind; 9] = [Kind::Warehouse, Kind::House, Kind::Farm, Kind::Pa
 
 impl Kind {
     pub fn cost(self) -> [f32; GOODS] {
-        match self {
-            Kind::Warehouse => [0.0, 10.0, 0.0, 0.0, 0.0, 0.0],
-            Kind::House => [0.0, 12.0, 4.0, 0.0, 0.0, 0.0],
-            Kind::Farm => [0.0, 8.0, 0.0, 0.0, 0.0, 0.0],
-            Kind::Pasture => [0.0, 14.0, 0.0, 0.0, 0.0, 0.0],
-            Kind::Mine => [0.0, 20.0, 8.0, 0.0, 0.0, 0.0],
-            Kind::Smithy => [0.0, 16.0, 16.0, 0.0, 0.0, 0.0],
-            Kind::Shrine => [0.0, 14.0, 26.0, 0.0, 0.0, 0.0],
-            Kind::Port => [0.0, 40.0, 14.0, 0.0, 0.0, 0.0],
-            Kind::Castle => [0.0, 40.0, 110.0, 14.0, 0.0, 0.0],
-        }
+        let (wood, stone) = match self {
+            Kind::Warehouse => (10.0, 0.0),
+            Kind::House => (12.0, 4.0),
+            Kind::Farm => (8.0, 0.0),
+            Kind::Pasture => (14.0, 0.0),
+            Kind::Mine => (20.0, 8.0),
+            Kind::Smithy => (16.0, 12.0),
+            Kind::Shrine => (14.0, 26.0),
+            Kind::Port => (24.0, 6.0),
+            Kind::Castle => (40.0, 120.0),
+        };
+        let mut c = [0.0; GOODS];
+        c[WOOD] = wood;
+        c[STONE] = stone;
+        c
     }
     pub fn labour(self) -> f32 {
-        match self { Kind::House => 45.0, Kind::Farm => 40.0, Kind::Pasture => 40.0, Kind::Castle => 320.0, Kind::Port => 110.0, Kind::Shrine => 100.0, _ => 70.0 }
+        match self { Kind::House => 45.0, Kind::Farm => 40.0, Kind::Pasture => 40.0, Kind::Castle => 320.0, Kind::Port => 80.0, Kind::Shrine => 100.0, _ => 70.0 }
     }
     /// Footprint side in tiles.
     pub fn size(self) -> i32 { if matches!(self, Kind::Warehouse | Kind::Farm | Kind::Pasture | Kind::Castle) { 2 } else { 1 } }
     pub fn claim(self) -> i32 { match self { Kind::Warehouse => 6, Kind::Castle => 10, Kind::House => 3, Kind::Port => 4, _ => 4 } }
-    pub fn slots(self) -> u32 { match self { Kind::Farm => 3, Kind::Pasture => 2, Kind::Mine => 3, Kind::Smithy => 2, _ => 0 } }
+    pub fn slots(self) -> u32 { match self { Kind::Farm => 3, Kind::Pasture => 2, Kind::Mine => 3, Kind::Smithy => 3, Kind::Port => 5, _ => 0 } }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -193,6 +210,18 @@ pub struct Settlement {
     pub chop: Vec<(u32, u16)>,
     pub quarry: Vec<(u32, u16)>,
     pub ground: Vec<(u32, u16)>,
+    pub dig: Vec<(u32, u16)>,
+    pub trap: Vec<(u32, u16)>,
+    /// Goods in the ground nearby, one bit each.
+    pub lodes: u32,
+    /// Average grade of the tools and weapons in store.
+    pub grade: [f32; 2],
+    /// The best ways of working among the living, boat level, and what has been achieved here.
+    pub best: [crate::craft::Way; 2],
+    pub boat: u8,
+    pub marks: u16,
+    /// Fuel missing against the cold, 0..1.
+    pub freezing: f32,
     pub near: Vec<(u16, u16)>,
     pub welfare: f32,
     pub hunger: f32,
@@ -230,7 +259,10 @@ pub struct Group {
     pub tile: u32,
     pub path: Vec<u32>,
     pub mv: u32,
-    pub sea: bool,
+    pub sea: u8,
+    pub speed: f32,
+    pub safe: f32,
+    pub grade: [f32; 2],
     pub fx: f32, pub fy: f32,
     pub members: Vec<Id>,
     pub start_size: u32,
@@ -273,14 +305,15 @@ pub enum What {
     WorldBegan, Founded, Abandoned, SettlersLeft, FamilyMoved, NationFounded, NationJoined, Seceded, NationFell,
     WarDeclared, ArmyMarched, BattleWon, BattleLost, Captured, Peace, DroughtBegan, DroughtEnded, FamineBegan, FamineEnded,
     PlagueBegan, PlagueEnded, TradeOpened, Relief, RulerDied, RulerCrowned, Built, Milestone,
+    ArtBorn, ArtSpread, ArtLost, ArtGone, ShipLost, Landfall,
 }
 
 impl What {
     /// 2 = shapes the world, 1 = notable, 0 = everyday.
     pub fn weight(self) -> u8 {
         match self {
-            What::ArmyMarched | What::FamilyMoved | What::DroughtEnded | What::Relief | What::Built | What::TradeOpened => 0,
-            What::NationFounded | What::NationFell | What::WarDeclared | What::Captured | What::Peace | What::Seceded | What::WorldBegan => 2,
+            What::ArmyMarched | What::FamilyMoved | What::DroughtEnded | What::Relief | What::Built | What::TradeOpened | What::ArtSpread | What::ArtLost => 0,
+            What::NationFounded | What::NationFell | What::WarDeclared | What::Captured | What::Peace | What::Seceded | What::WorldBegan | What::ArtBorn | What::ArtGone | What::Landfall => 2,
             _ => 1,
         }
     }
@@ -305,4 +338,4 @@ pub struct Event {
 pub struct Sample { pub tick: u32, pub people: u32, pub settlements: u16, pub nations: u16, pub food: f32, pub welfare: f32, pub wars: u16, pub sick: u16, pub armed: u16 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub struct Totals { pub born: u32, pub age: u32, pub hunger: u32, pub plague: u32, pub war: u32, pub caravans: u32 }
+pub struct Totals { pub born: u32, pub age: u32, pub hunger: u32, pub plague: u32, pub war: u32, pub caravans: u32, pub cold: u32, pub sea: u32, pub lost: u32 }

@@ -1,5 +1,5 @@
 // Panel contents as HTML strings. Every name from the simulation goes through esc().
-import { css, flag } from './render';
+import { css, flag, ORE } from './render';
 import { picture } from './sprites';
 import * as t from './text';
 import type { State } from './main';
@@ -20,6 +20,14 @@ const flagOf = (n: any): [string, string] => { const c = flag(n ? n.hue : -1); r
 const swatch = (n: any) => `<i class="swatch" style="background:${flagOf(n)[0]}"></i>`;
 const bar = (label: string, v: number, bad = false, text = num(v)) => `<div class="row"><span>${label}</span><div class="bar"><i class="${bad ? 'bad' : ''}" style="width:${Math.max(0, Math.min(100, v))}%"></i></div><span>${text}</span></div>`;
 
+/** What someone, or the best hands of a town, can do with a furnace and a boat. */
+function ways(w: any[], whole: boolean) {
+  const [f, b] = w, out = [];
+  if (f) out.push(`${bar('Piec', (f.heat - 520) / 8.6, false, `${num(f.heat)}°`)}<p class="soft">${whole ? 'Najlepszy piec' : 'Ten piec'} ${t.furnace(f.heat)}</p>`);
+  if (b) out.push(`${bar('Łodzie', b.safe, b.safe < 25)}<p class="soft">Pewność na fali: ${b.safe}%. Takie łodzie ${t.reach(b.off)}</p>`);
+  return out.length ? `<h3>${whole ? 'Co potrafią tu najlepsi' : 'Wiedza'}</h3>${out.join('')}` : '';
+}
+
 export function person(a: any, follow: boolean) {
   if (!a) return '<h2>Ta osoba już nie żyje</h2><p class="soft">Jej dzieci i dokonania zostały w świecie. Wybierz kogoś innego na mapie.</p>';
   const art = a.age < 14 ? 'child' : a.group?.kind === 3 ? 'soldier' : a.age > 58 ? 'elder' : a.female ? 'woman' : 'man';
@@ -31,6 +39,7 @@ export function person(a: any, follow: boolean) {
   ${r.rivals.length ? `<p class="soft">Rozważane też: ${r.rivals.map((x: any) => `${t.wish(x[0])} (${Math.round(x[1])})`).join(', ')}. Wygrało ${Math.round(r.score)}.</p>` : ''}`}</div>
   <div class="actions"><button class="btn" data-do="follow" aria-pressed="${follow}">${follow ? 'Śledzisz tę osobę' : 'Śledź na mapie'}</button></div>
   <h3>Potrzeby</h3>${bar('Zdrowie', n.health, n.health < 50)}${bar('Najedzenie', 100 - n.hunger, n.hunger > 70)}${bar('Siły', n.energy, n.energy < 25)}${bar('Towarzystwo', 100 - n.social, n.social > 85)}${bar('Wiara', n.faith, n.faith < 15)}
+  ${ways(a.ways, false)}
   <h3>Rodzina</h3><p>Matka: ${kin(a.mother)}<br>Ojciec: ${kin(a.father)}${a.spouse ? `<br>W parze z: ${t.person(a.spouse)}` : ''}${a.children ? `<br>Dzieci: ${a.children}` : ''}</p>
   <p class="soft">Ród ${esc(a.family.name)}: ${t.plural(a.family.living, 'żyjący', 'żyjących', 'żyjących')} z ${num(a.family.total)}${a.family.rulers ? `, ${t.plural(a.family.rulers, 'raz', 'razy', 'razy')} u władzy` : ''}</p>
   ${a.friends.length ? `<h3>Relacje</h3><p>${a.friends.sort((x: any, y: any) => y.warmth - x.warmth).map((f: any) => `${t.person(f.who)} <span class="soft">${f.warmth > 60 ? 'bliska przyjaźń' : f.warmth > 20 ? 'przyjaźń' : f.warmth > -5 ? 'znajomość' : 'niechęć'}</span>`).join('<br>')}</p>` : ''}
@@ -48,7 +57,9 @@ export function town(s: any, events: any[]) {
   ${s.famine !== null ? `<p class="alarm">Trwa głód <button class="ref" data-chain="${s.famine}">Skąd się wziął?</button></p>` : ''}${s.plague !== null ? `<p class="alarm">Szaleje zaraza <button class="ref" data-chain="${s.plague}">Skąd się wzięła?</button></p>` : ''}${s.drought !== null ? '<p class="alarm">Okolicę wysusza susza</p>' : ''}
   <h3>${t.people(s.people)}</h3><canvas class="chart" aria-hidden="true"></canvas><p class="soft">Dorośli: ${num(s.adults)}, miejsca w domach: ${num(s.beds)}. Od założenia: ${t.plural(s.born, 'narodziny', 'narodziny', 'narodzin')}, ${t.plural(s.died, 'zgon', 'zgony', 'zgonów')}.</p>
   ${bar('Dobrobyt', s.welfare, s.welfare < 50)}${bar('Niepokój', s.unrest, s.unrest > 40)}${s.leader ? `<p>Przewodzi ${t.person(s.leader)}</p>` : ''}
-  <h3>Rynek</h3><table><tr><th>Towar</th><th>Zapas</th><th>Potrzeba</th><th>Cena</th></tr>${s.goods.map((g: any, i: number) => `<tr><td>${t.GOODS[i]}</td><td>${num(g[0])}</td><td>${num(g[1])}</td><td class="${g[0] < g[1] * 0.6 ? 'up' : g[0] > g[1] * 1.2 ? 'down' : ''}">${g[2].toFixed(1).replace('.', ',')}</td></tr>`).join('')}</table>
+  ${s.freezing ? '<p class="alarm">Brakuje opału, ludzie marzną</p>' : ''}<p class="soft">Średnia temperatura: ${num(s.warmth)}°C</p>
+  ${ways(s.ways, true)}${s.marks ? `<p>Opanowane: ${t.ARTS.filter((_, i) => s.marks >> i & 1).join(', ')}</p>` : ''}
+  <h3>Rynek</h3><table><tr><th>Towar</th><th>Zapas</th><th>Potrzeba</th><th>Cena</th></tr>${s.goods.map((g: any, i: number) => i > 5 && g[0] < 0.5 && g[1] < 1.5 ? '' : `<tr><td>${t.GOODS[i]}</td><td>${num(g[0])}</td><td>${num(g[1])}</td><td class="${g[0] < g[1] * 0.6 ? 'up' : g[0] > g[1] * 1.2 ? 'down' : ''}">${g[2].toFixed(1).replace('.', ',')}</td></tr>`).join('')}</table>
   <h3>Kto co robi</h3>${s.work.filter((x: any) => x[1]).sort((a: any, b: any) => b[1] - a[1]).map((x: any) => bar(t.WORK[x[0]], x[1] / Math.max(1, s.adults) * 100, false, x[1])).join('')}
   <h3>Zabudowa</h3><div class="kinds">${s.buildings.map((n: number, k: number) => n ? `<span title="${t.KINDS[k]}">${picture(t.KIND_ART[k], ...flagOf(s.nation))}${n}</span>` : '').join('')}</div>
   ${s.sites.length ? `<p>W budowie: ${s.sites.map((x: any) => `${t.KINDS[x[0]].toLowerCase()} (${x[1]}%)`).join(', ')}</p>` : ''}
@@ -73,9 +84,10 @@ function caused(events: any[]) {
   if (key !== causesOf) { causesOf = key; causes = new Set(events.map(e => e.cause)); }
   return causes;
 }
+const tint = (e: any): [string, string] => (e.what.startsWith('Art') && t.ART_TINT[e.val]) || flagOf(e.n ?? null);
 function item(e: any, events: any[], here = false) {
-  const d = t.event(e), hue = e.n ?? null, why = e.cause === null ? null : events.find(x => x.id === e.cause);
-  return `<li class="${e.weight === 2 ? 'big ' : ''}${d.tone}${here ? ' this' : ''}">${picture(d.art, ...flagOf(hue))}<div><p>${d.html}</p><div class="meta"><button data-at="${e.x},${e.y}">rok ${t.year(e.tick)}, pokaż</button>${why && !here ? `<button data-chain="${e.id}">powód: ${t.cause(why)}</button>` : here || !caused(events).has(e.id) ? '' : `<button data-chain="${e.id}">skutki</button>`}</div></div></li>`;
+  const d = t.event(e), why = e.cause === null ? null : events.find(x => x.id === e.cause);
+  return `<li class="${e.weight === 2 ? 'big ' : ''}${d.tone}${here ? ' this' : ''}">${picture(d.art, ...tint(e))}<div><p>${d.html}</p><div class="meta"><button data-at="${e.x},${e.y}">rok ${t.year(e.tick)}, pokaż</button>${why && !here ? `<button data-chain="${e.id}">powód: ${t.cause(why)}</button>` : here || !caused(events).has(e.id) ? '' : `<button data-chain="${e.id}">skutki</button>`}</div></div></li>`;
 }
 export function chronicle(events: any[], s: State) {
   const list = events.filter(e => e.weight >= (s.all ? 0 : 1)).slice(-70).reverse();
@@ -88,14 +100,26 @@ export function chain(c: any, s: State) {
   ${block('Najpierw', c.before)}<h3>${c.before.length ? 'Dlatego' : 'Zdarzenie'}</h3><ul class="events">${item(c.event, s.events, true)}</ul>${c.before.length ? '' : '<p class="soft">Bez wcześniejszej przyczyny.</p>'}${block('Co z tego wynikło', c.after) || '<p class="soft">Na razie nic z tego nie wynikło.</p>'}`;
 }
 
+/** What the colours of a map layer mean; must follow the ramps in the terrain shader. */
+export function legend(layer: number) {
+  const ramp = (from: string, to: string, stops: string) => `<span>${from}</span><i class="ramp" style="background:linear-gradient(90deg,${stops})"></i><span>${to}</span>`;
+  if (layer === 1) return ramp('jałowa', 'żyzna', '#8c3833,#edcc6b,#338547');
+  if (layer === 3) return ramp('mróz', 'upał', '#dbedff,#73ade6 25%,#8cc773 55%,#f7cc59 80%,#d1402e');
+  if (layer === 5) return ramp('520°', '1380°', '#4d1f29,#d9401f,#ffed8c');
+  if (layer === 6) return ramp('brzeg', 'ocean', '#1f3361,#73f2fa');
+  if (layer === 4) return Object.entries(ORE).map(([g, c]) => `<span><i class="swatch" style="background:${css(c)}"></i>${t.GOODS[+g]}</span>`).join('');
+  return '';
+}
+
 const CHARTS = [['people', 'Ludność', '#8fe3b0'], ['welfare', 'Dobrobyt', '#ffe08a'], ['food', 'Żywność na osobę', '#f2b66d'], ['sick', 'Chorzy', '#d9a6ff'], ['armed', 'Pod bronią', '#ff8674']];
 export function world(w: any, h: any) {
-  const last = (k: string) => { const i = h.tick.findIndex((x: number) => x > w.tick); return h[k][(i < 0 ? h.tick.length : i) - 1] ?? 0; }, d = w.totals, dead = d.age + d.hunger + d.plague + d.war || 1;
+  const last = (k: string) => { const i = h.tick.findIndex((x: number) => x > w.tick); return h[k][(i < 0 ? h.tick.length : i) - 1] ?? 0; }, d = w.totals, dead = d.age + d.hunger + d.plague + d.war + d.cold + d.sea || 1;
   return `<h2>Świat ${w.seed}</h2><p class="soft">${t.when(w.tick)}</p><div class="actions"><button class="btn" data-do="random">Pokaż kogoś</button><button class="btn" data-do="save">Zapisz świat</button></div>
+  ${w.arts.length ? `<h3>Co ludzie już umieją</h3><table><tr><th>Umiejętność</th><th>Pierwsza osada</th><th>Dziś w osadach</th></tr>${w.arts.map((a: any) => `<tr><td>${t.ARTS[a.mark]}</td><td>${t.town(a.town)}, rok ${t.year(a.tick)}</td><td class="${a.held ? '' : 'up'}">${a.held || 'zapomniana'}</td></tr>`).join('')}</table>` : ''}
   <h3>Narody</h3>${w.nations.length ? `<table><tr><th>Naród</th><th>Osady</th><th>Ludzie</th></tr>${w.nations.sort((a: any, b: any) => b.people - a.people).map((n: any) => `<tr><td>${swatch(n)}${t.nation(n)}</td><td>${n.towns}</td><td>${num(n.people)}</td></tr>`).join('')}</table>` : '<p class="soft">Jeszcze żadnych. Naród powstanie, gdy któraś osada urośnie i okrzepnie.</p>'}
   <h3>Największe osady</h3><table>${w.settlements.sort((a: any, b: any) => b.n - a.n).slice(0, 8).map((s: any) => `<tr><td>${t.town(s)}</td><td>${s.famine ? '<span class="up">głód</span>' : s.plague ? '<span class="up">zaraza</span>' : ''}</td><td>${num(s.n)}</td></tr>`).join('')}</table>
   ${CHARTS.map(([k, name]) => `<h3>${name}: ${num(last(k))}</h3><canvas class="chart" data-k="${k}" aria-hidden="true"></canvas>`).join('')}
-  <h3>Przyczyny śmierci</h3>${[['Starość i choroby', d.age], ['Głód', d.hunger], ['Zaraza', d.plague], ['Wojna', d.war]].map(([n, v]) => bar(n, v / dead * 100, false, num(v))).join('')}`;
+  <h3>Przyczyny śmierci</h3>${[['Starość i choroby', d.age], ['Głód', d.hunger], ['Zaraza', d.plague], ['Wojna', d.war], ['Mróz', d.cold], ['Morze', d.sea]].map(([n, v]) => bar(n, v / dead * 100, false, num(v))).join('')}`;
 }
 function plot(c: HTMLCanvasElement, v: number[], color: string, cut = 1) {
   const d = Math.min(devicePixelRatio || 1, 2), w = c.clientWidth, h = c.clientHeight, g = c.getContext('2d')!, top = Math.max(1, ...v) * 1.08;
@@ -109,13 +133,14 @@ export const spark = (c: HTMLCanvasElement | null, v: number[]) => { if (c) plot
 export function charts(el: HTMLElement, h: any, tick: number) { for (const [k, , color] of CHARTS) { const c = el.querySelector<HTMLCanvasElement>(`canvas[data-k=${k}]`); if (c) plot(c, h[k] ?? [], color, tick / (h.tick?.at(-1) || 1)); } }
 
 const FIELDS: [keyof Config, string, number, number, number, number][] = [
-  ['people', 'Ludzie na starcie', 40, 600, 20, 160], ['land_share', 'Udział lądu', 0.2, 0.75, 0.05, 0.46], ['continents', 'Kontynenty', 1, 8, 1, 4], ['islands', 'Wyspy', 0, 20, 1, 7], ['forests', 'Lasy', 0.5, 1.4, 0.1, 1], ['rivers', 'Rzeki', 0.3, 2.5, 0.1, 1],
+  ['people', 'Ludzie na starcie', 100, 1000, 20, 320], ['land_share', 'Udział lądu', 0.2, 0.75, 0.02, 0.42], ['continents', 'Kontynenty', 1, 10, 1, 5], ['islands', 'Wyspy', 0, 50, 1, 22], ['forests', 'Lasy', 0.5, 1.4, 0.1, 1], ['rivers', 'Rzeki', 0.3, 2.5, 0.1, 1],
+  ['warmth', 'Klimat', -0.2, 0.2, 0.05, 0], ['ingenuity', 'Pomysłowość ludzi', 0, 3, 0.25, 1],
   ['minerals', 'Złoża', 0.3, 2.5, 0.1, 1], ['productivity', 'Wydajność pracy', 0.7, 1.6, 0.05, 1], ['disasters', 'Częstość susz', 0, 4, 0.25, 1],
 ];
-const SIZES = [[160, 110], [240, 160], [320, 214], [400, 266]];
-export const shown = (k: string, v: number) => k === 'size' ? SIZES[v].join(' × ') : k === 'land_share' ? Math.round(v * 100) + '%' : ['people', 'continents', 'islands'].includes(k) ? num(v) : Math.round(v * 100) + '%';
+const SIZES = [[240, 160], [360, 240], [480, 320], [640, 426]];
+export const shown = (k: string, v: number) => k === 'size' ? SIZES[v].join(' × ') : k === 'warmth' ? (Math.abs(v) < 0.01 ? 'jak na Ziemi' : v < 0 ? 'chłodniejszy' : 'cieplejszy') : k === 'land_share' ? Math.round(v * 100) + '%' : ['people', 'continents', 'islands'].includes(k) ? num(v) : Math.round(v * 100) + '%';
 export function form(c: Partial<Config>, saved: boolean) {
-  const size = Math.max(0, SIZES.findIndex(s => s[0] === (c.width ?? 240)));
+  const size = Math.max(0, SIZES.findIndex(s => s[0] === (c.width ?? 480)));
   const slide = (k: string, name: string, lo: number, hi: number, st: number, v: number) => `<label for="f-${k}">${name}<output>${shown(k, v)}</output><input id="f-${k}" name="${k}" type="range" min="${lo}" max="${hi}" step="${st}" value="${v}"></label>`;
   return `<h2>Nowy świat</h2><form><label for="f-seed">Ziarno<input id="f-seed" name="seed" type="number" min="0" max="999999999" value="${Math.floor(Math.random() * 1e6)}"></label><p class="soft">To samo ziarno i ustawienia zawsze dają tę samą historię.</p><div class="actions"><button type="button" class="btn" data-do="dice">Losuj ziarno</button></div>
   ${slide('size', 'Rozmiar mapy', 0, 3, 1, size)}${FIELDS.map(([k, n, lo, hi, st, def]) => slide(k, n, lo, hi, st, (c[k] as number) ?? def)).join('')}
