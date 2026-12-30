@@ -1,4 +1,64 @@
-# SimWorld 1.2.0
+# WorldSim 2.0
+
+A living-world simulation. Autonomous people farm, trade, marry, found settlements and nations, starve, fight and recover on a generated map. There is no goal and no player: you watch, look into anyone's reasons, and rewind history.
+
+The simulation is written in Rust. It runs natively in the console and, compiled to WebAssembly, in the browser. Both builds replay a seed identically, bit for bit. The view is TypeScript with WebGL2; its interface is in Polish.
+
+## Run it
+
+You need [Rust](https://rustup.rs) and Node 20+.
+
+```bash
+rustup target add wasm32-unknown-unknown
+cd web && npm install
+npm run dev      # live view at http://localhost:5173
+npm run build    # one self-contained file: web/dist/index.html, opens with a double click
+```
+
+Console:
+
+```bash
+cargo run --release -p worldsim-cli -- --seed=4 --years=200 --events=major
+cargo run --release -p worldsim-cli -- batch --seeds=24 --years=100   # many worlds in parallel, for balancing
+cargo run --release -p worldsim-cli -- --help
+```
+
+Tests:
+
+```bash
+cargo test --release
+cd web && npm run build && npm test     # native and WebAssembly give the same history (needs the release CLI built)
+npm run test:browser                    # drives the built page; needs Playwright
+```
+
+## How the world works
+
+One tick is a day, 360 ticks a year.
+
+- **Land.** Continents, ridged mountain chains, rivers that always drain to the sea, climate by latitude. Farming wears soil out, fallow restores it. Droughts strike regions.
+- **People** have needs, traits and skills partly inherited, a family, friends and a life story. A decision is a sum of named factors (hunger, demand, skill, crowding...), and the last one is kept, so the view can always answer "why?".
+- **Settlements** steer nobody. Each has a warehouse and prices that rise with scarcity; the price of a good sets the pull of the work that makes it. Food spoils, so a store does not outlast a bad year.
+- **Movement.** Settlers, migrating families, caravans and armies are real groups on the map. Roads appear where people walk.
+- **Nations** form around strong settlements, pass the crown within a family, strain with distance and size, and lose provinces to unrest. Hunger, border friction, grudges and a bold ruler lead to war; trade and weariness hold it back.
+- **Chronicle.** Events remember their cause: drought, famine, war, the fall of a nation. The view shows the chain in both directions.
+
+There is no neural policy any more: the old one was trained to imitate a hand-written formula, so the formulas are now used directly. Thirst as a personal need became a rule that settlements need fresh water nearby.
+
+## Layout
+
+```text
+crates/core     the simulation: no I/O, no clock, deterministic
+crates/cli      console runner and batch comparison
+crates/wasm     thin C-style interface for the browser
+web/src         view: engine (WASM), render (WebGL2), panels, text (all wording)
+web/sprites     SVG sprites; pure magenta #f0f and #b400b4 are replaced by the nation's colour
+```
+
+Everything outside these folders is the original version in Lua, described below.
+
+---
+
+# The original: SimWorld 1.2.0 (Lua and LÖVE)
 
 ![Screenshot of simulation](https://i.imgur.com/dckYJrv.png)
 

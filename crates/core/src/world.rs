@@ -138,7 +138,7 @@ impl World {
             let l = (raw[i] - sea) / (top - sea).max(1e-6);
             // Ridged noise gives mountain chains instead of round peaks.
             let ridge = 1.0 - (fbm(x * scale * 1.9, y * scale * 1.9, seed ^ 77, 4) * 2.0 - 1.0).abs() * 2.6;
-            el[i] = if l > 0.0 { l * 0.45 + ridge.max(0.0) * 0.62 * (l * 5.0).min(1.0) } else { l };
+            el[i] = if l > 0.0 { l * 0.45 + ridge.max(0.0) * 0.50 * (l * 5.0).min(1.0) } else { l };
         }
 
         // Priority flood: every land tile learns which neighbour drains it, so rivers always reach the sea.
@@ -184,7 +184,7 @@ impl World {
         let mut biome = vec![Biome::Ocean; n];
         for i in 0..n {
             if el[i] <= 0.0 { continue; }
-            biome[i] = if filled[i] - el[i] > 0.022 { Biome::Lake } else if flow[i] > river_at { Biome::River } else { Biome::Grass };
+            biome[i] = if filled[i] - el[i] > 0.060 { Biome::Lake } else if flow[i] > river_at { Biome::River } else { Biome::Grass };
         }
         let sea_dist = bfs(w, h, |i| el[i] <= 0.0);
         let land_dist = bfs(w, h, |i| el[i] > 0.0);

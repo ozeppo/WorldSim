@@ -1,7 +1,7 @@
 //! Settlements: markets, building plans, hardship, plague and trade offers.
 
 use crate::model::*;
-use crate::world::{Biome, NO_BUILDING, NO_OWNER, PATH};
+use crate::world::{NO_BUILDING, NO_OWNER, PATH};
 use crate::Sim;
 
 impl Sim {
@@ -67,7 +67,11 @@ impl Sim {
         let s = self.settlements.len();
         let towns = &self.settlements;
         let name = crate::names::settlement(&mut self.rng, &mut |n| towns.iter().any(|t| t.name == n));
-        let nation = parent.map_or(NONE16, |p| self.settlements[p as usize].nation);
+        // Distant colonies and those overseas start out on their own.
+        let nation = parent.map_or(NONE16, |p| {
+            let home = self.settlements[p as usize].tile as usize;
+            if self.world.dist(home, tile) < 32.0 && self.world.land[home] == self.world.land[tile] { self.settlements[p as usize].nation } else { NONE16 }
+        });
         let mut wound = None;
         let elder = ids.iter().filter_map(|i| self.agent(*i)).max_by(|a, b| b.born.cmp(&a.born)).map(|a| (a.id, self.full_name(a)));
         let (leader, who) = elder.unwrap_or((NOBODY, String::new()));
@@ -133,7 +137,7 @@ impl Sim {
         let mut contested: Vec<u16> = Vec::new();
         let tiles: Vec<usize> = self.world.tiles_near(tile, r).collect();
         for j in tiles {
-            if self.world.biome[j] == Biome::Ocean { continue; }
+            if self.world.biome[j].is_sea() { continue; }
             match self.world.owner[j] {
                 NO_OWNER => self.world.owner[j] = s as u16,
                 o if o as usize != s => contested.push(o),

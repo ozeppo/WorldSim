@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<title>WorldSim</title>
+<meta name="claude:search" content="A living world simulation: autonomous people farm, trade, marry, found settlements and nations, starve, fight and recover on a generated map. Watch it run, click people and towns to see why they act, read a chronicle of linked causes, and rewind history. Similar in spirit to WorldBox and Dwarf Fortress legends.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alegreya:wght@500;700;800&family=Alegreya+Sans:wght@400;500;700;800&display=swap">
+</head>
+<body>
+<canvas id="map" tabindex="0" aria-label="Mapa świata. Przeciągnij, by przesunąć, użyj kółka, by przybliżyć, kliknij osobę lub osadę."></canvas>
+<div id="labels" aria-hidden="true"></div>
+<div id="ring" hidden></div>
+
+<header id="head">
+  <div id="date"><strong id="year">Rok 1</strong><span id="season">wiosna</span></div>
+  <dl id="stats"></dl>
+</header>
+
+<nav id="tools" aria-label="Widok">
+  <div class="group" id="layers" role="radiogroup" aria-label="Warstwa mapy">
+    <button role="radio" data-layer="0" aria-checked="true">Teren</button><button role="radio" data-layer="2" aria-checked="false">Narody</button><button role="radio" data-layer="1" aria-checked="false">Gleba</button>
+  </div>
+  <div class="group" id="tabs">
+    <button data-tab="chronicle" aria-pressed="false">Kronika</button><button data-tab="world" aria-pressed="false">Świat</button><button data-tab="new" aria-pressed="false">Nowy</button>
+  </div>
+</nav>
+
+<aside id="panel" hidden aria-label="Panel"><button class="close" aria-label="Zamknij panel"></button><div class="body"></div></aside>
+<aside id="inspect" hidden aria-label="Szczegóły"><button class="close" aria-label="Zamknij szczegóły"></button><div class="body"></div></aside>
+
+<footer id="time">
+  <div id="controls">
+    <button id="play" aria-label="Pauza"></button>
+    <div class="group" id="speeds" role="radiogroup" aria-label="Tempo"></div>
+  </div>
+  <div id="river" role="slider" tabindex="0" aria-label="Oś czasu" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"><canvas></canvas><div id="tip" hidden></div></div>
+</footer>
+<div id="veil"><p id="veil-text">Powstaje świat…</p></div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

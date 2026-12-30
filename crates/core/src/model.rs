@@ -279,7 +279,7 @@ impl What {
     /// 2 = shapes the world, 1 = notable, 0 = everyday.
     pub fn weight(self) -> u8 {
         match self {
-            What::ArmyMarched | What::FamilyMoved | What::DroughtEnded | What::Relief | What::Built => 0,
+            What::ArmyMarched | What::FamilyMoved | What::DroughtEnded | What::Relief | What::Built | What::TradeOpened => 0,
             What::NationFounded | What::NationFell | What::WarDeclared | What::Captured | What::Peace | What::Seceded | What::WorldBegan => 2,
             _ => 1,
         }

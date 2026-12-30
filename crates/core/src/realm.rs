@@ -54,7 +54,7 @@ impl Sim {
             let offer = near.iter().filter(|(o, d)| self.settlements[*o as usize].nation != NONE16 && *d < 48)
                 .map(|(o, d)| (self.bond(id, *o) - *d as f32 * 0.3 + self.settlements[*o as usize].welfare * 0.2, *o)).max_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((v, o)) = offer {
-                if v > 22.0 && self.settlements[s].unrest < 40.0 && self.rng.chance(0.2) {
+                if v > 26.0 && heads < 45 && self.settlements[s].unrest < 40.0 && self.rng.chance(0.2) {
                     let n = self.settlements[o as usize].nation;
                     self.settlements[s].nation = n;
                     self.log(What::NationJoined, None, tile, |e| { e.s = id; e.n = n; });
@@ -121,12 +121,13 @@ impl Sim {
         let capital = self.nations[n].capital as usize;
         let tile = self.settlements[capital].tile;
         let dynasty = self.nations[n].dynasty;
-        let died = self.log(What::RulerDied, None, tile, |e| { e.n = n as u16; e.val = ((t - 1) / YEAR) as f32; });
-        let gone = (t - self.nations[n].ruler_since) as f32 / YEAR as f32;
-        if let Some(e) = self.events.last_mut() { e.val = gone; }
-        // The crown passes within the family, eldest first; failing that, to the wealthiest.
+        let died = {
+            let reigned = (t - self.nations[n].ruler_since) as f32 / YEAR as f32;
+            self.log(What::RulerDied, None, tile, |e| { e.n = n as u16; e.val = reigned.max(1.0); })
+        };
+        // The crown passes to a child, then to kin in their prime; failing that, to the wealthiest.
         let subjects: Vec<Id> = self.towns_of(n as u16).flat_map(|s| s.members.iter().copied()).collect();
-        let rank = |a: &Agent| if a.family == dynasty { 1000.0 + a.age(t).min(60.0) } else { a.wealth.min(500.0) };
+        let rank = |a: &Agent| if a.family == dynasty { 1000.0 - (a.age(t) - 32.0).abs() + if a.mother == ruler || a.father == ruler { 100.0 } else { 0.0 } } else { a.wealth.min(500.0) };
         let heir = subjects.iter().filter_map(|i| self.agent(*i)).filter(|a| a.adult(t)).max_by(|a, b| rank(a).total_cmp(&rank(b))).map(|a| (a.id, a.family, self.full_name(a)));
         let Some((id, family, who)) = heir else { return };
         let kept = family == dynasty;

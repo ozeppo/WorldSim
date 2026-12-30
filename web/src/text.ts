@@ -1,0 +1,84 @@
+// All wording lives here. The simulation only sends codes, names and numbers.
+export const YEAR = 360;
+export const SEASONS = ['wiosna', 'lato', 'jesień', 'zima'];
+export const GOODS = ['Żywność', 'Drewno', 'Kamień', 'Żelazo', 'Narzędzia', 'Broń'];
+const CARRY = ['żywność', 'drewno', 'kamień', 'żelazo', 'narzędzia', 'broń'];
+export const KINDS = ['Magazyn', 'Dom', 'Pole', 'Pastwisko', 'Kopalnia', 'Kuźnia', 'Świątynia', 'Port', 'Zamek'];
+export const KIND_ART = ['warehouse', 'house2', 'field_ripe', 'pasture', 'mine', 'smithy', 'shrine', 'port', 'castle'];
+export const WORK: Record<number, string> = { 3: 'Zbieractwo', 4: 'Uprawa', 5: 'Hodowla', 6: 'Wyrąb', 7: 'Kamieniarstwo', 8: 'Górnictwo', 9: 'Kowalstwo', 10: 'Budowa' };
+const DOING: Record<number, [string, string]> = {
+  0: ['Zastanawia się, co dalej', 'nic nie robić'], 1: ['Odpoczywa', 'odpocząć'], 2: ['Idzie zjeść do magazynu', 'zjeść'], 3: ['Zbiera dziką żywność', 'zbierać żywność'], 4: ['Pracuje na polu', 'pracować na polu'],
+  5: ['Pilnuje stada', 'zająć się stadem'], 6: ['Ścina drzewa', 'ścinać drzewa'], 7: ['Łupie kamień', 'łupać kamień'], 8: ['Wydobywa żelazo', 'wydobywać żelazo'], 9: ['Pracuje w kuźni', 'kuć'],
+  10: ['Buduje', 'budować'], 11: ['Spotyka się z ludźmi', 'spotkać się z kimś'], 12: ['Modli się', 'pomodlić się'], 13: ['Bawi się', 'pobawić się'], 14: ['W drodze', 'podróżować'],
+};
+export const wish = (a: number) => DOING[a]?.[1] ?? '';
+export function doing(a: any): string {
+  if (a.group) {
+    const g = a.group, to = g.to?.name;
+    if (g.fighting) return `Walczy pod osadą ${to}`;
+    return [`Szuka miejsca na nową osadę`, `Przeprowadza się do osady ${to}`, g.returning ? `Wraca z karawaną do osady ${g.from?.name}` : `Wiezie towary do osady ${to}`, g.returning ? 'Wraca z wyprawy wojennej' : `Maszeruje na osadę ${to}`][g.kind];
+  }
+  if (a.stage === 3) return `Niesie do magazynu: ${CARRY[a.good]}`;
+  return DOING[a.action][0];
+}
+export const FACTORS = ['Codzienność', 'Głód', 'Zmęczenie', 'Potrzeba towarzystwa', 'Wątpliwości', 'Zapotrzebowanie osady', 'Umiejętności', 'Inni już to robią', 'Przyzwyczajenie', 'Nastrój'];
+export const WHY = ['brakuje dachu nad głową', 'żywność jest droga', 'kamień jest drogi', 'żelazo jest drogie', 'narzędzia są drogie', 'ludzie potrzebują wiary', 'morze otwiera handel', 'trzeba się bronić'];
+
+export const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+export const num = (n: number) => Math.round(n).toLocaleString('pl-PL');
+export function plural(n: number, one: string, few: string, many: string) {
+  n = Math.round(n);
+  const d = n % 10, h = n % 100;
+  return `${num(n)} ${n === 1 ? one : d > 1 && d < 5 && (h < 12 || h > 14) ? few : many}`;
+}
+export const people = (n: number) => plural(n, 'osoba', 'osoby', 'osób');
+export const year = (tick: number) => Math.floor(tick / YEAR) + 1;
+export const when = (tick: number) => `rok ${year(tick)}, ${SEASONS[Math.floor((tick % YEAR) / 90)]}`;
+
+export const town = (s: any) => s ? `<button class="ref" data-town="${s.id}">${esc(s.name)}</button>` : 'nieznana';
+export const nation = (n: any) => n ? `<button class="ref" data-nation="${n.id}">${esc(n.name)}</button>` : 'nieznany';
+export const person = (p: any) => p ? `<button class="ref" data-person="${p.id}">${esc(p.name)}</button>` : '';
+
+/** Tone drives the colour of an event's mark: good, bad, war or plain. */
+export function event(e: any): { tone: 'good' | 'bad' | 'war' | 'plain'; art: string; html: string } {
+  const s = town(e.s), s2 = town(e.s2), n = nation(e.n), n2 = nation(e.n2), v = e.val, who = esc(e.who);
+  const E: Record<string, () => [any, string, string]> = {
+    WorldBegan: () => ['plain', 'banner', 'Pierwsi ludzie wyruszają w świat'],
+    Founded: () => ['good', 'house1', `Powstaje osada ${s}${e.s2 ? `, założona przez ludzi z osady ${s2}` : ''} (${people(v)})`],
+    Abandoned: () => ['bad', 'ruin', `Osada ${s} pustoszeje`],
+    SettlersLeft: () => ['plain', 'banner', `Z osady ${s} wyrusza ${people(v)}, by założyć nową`],
+    FamilyMoved: () => ['plain', 'cart', `Rodzina (${who}) opuszcza osadę ${s} i idzie do osady ${s2}`],
+    NationFounded: () => ['good', 'capital', `Rodzi się naród ${n} ze stolicą ${s}. Na czele: ${who}`],
+    NationJoined: () => ['good', 'banner', `Osada ${s} dołącza do narodu ${n}`],
+    Seceded: () => ['war', 'banner', `Osada ${s} zrywa z narodem ${n}${e.n2 ? ` i wraca do narodu ${n2}` : ''}`],
+    NationFell: () => ['bad', 'ruin', `Naród ${n} przestaje istnieć`],
+    WarDeclared: () => ['war', 'swords', `Naród ${n} wypowiada wojnę narodowi ${n2}`],
+    ArmyMarched: () => ['war', 'soldier', `Z osady ${s} wyrusza wojsko (${people(v)}) na osadę ${s2}`],
+    BattleWon: () => ['war', 'swords', `Bitwa o osadę ${s2}: obrona pada, ginie ${people(v)}`],
+    BattleLost: () => ['war', 'castle', `Osada ${s2} odpiera atak, ginie ${people(v)}`],
+    Captured: () => ['war', 'banner', `Naród ${n} zajmuje osadę ${s}${e.n2 ? `, dotąd należącą do narodu ${n2}` : ''}`],
+    Peace: () => ['good', 'shrine', `Pokój między narodami ${n} i ${n2}. Wojna pochłonęła ${plural(v, 'życie', 'życia', 'żyć')}`],
+    DroughtBegan: () => ['bad', 'cactus', 'Nadchodzi susza'],
+    DroughtEnded: () => ['good', 'birch', 'Wracają deszcze, susza się kończy'],
+    FamineBegan: () => ['bad', 'hungry', `W osadzie ${s} zaczyna się głód`],
+    FamineEnded: () => ['good', 'sack', `Koniec głodu w osadzie ${s}${v ? `, zmarło ${people(v)}` : ''}`],
+    PlagueBegan: () => ['bad', 'ill', `W osadzie ${s} wybucha zaraza`],
+    PlagueEnded: () => ['good', 'elder', `Zaraza opuszcza osadę ${s}${v ? `, zmarło ${people(v)}` : ', nikt nie zmarł'}`],
+    TradeOpened: () => ['good', 'cart', `Pierwsza karawana z osady ${s} dociera do osady ${s2}`],
+    Relief: () => ['good', 'sack', `Osada ${s} wysyła żywność głodującej osadzie ${s2}`],
+    RulerDied: () => ['plain', 'elder', `Umiera głowa narodu ${n} po ${plural(v, 'roku', 'latach', 'latach')} rządów`],
+    RulerCrowned: () => ['plain', 'capital', v ? `W narodzie ${n} władzę dziedziczy ${who}` : `W narodzie ${n} władzę przejmuje nowy ród. Na czele: ${who}`],
+    Built: () => ['good', KIND_ART[v], `W osadzie ${s} staje ${KINDS[v]?.toLowerCase()}`],
+    Milestone: () => ['good', 'house3', `Osada ${s} liczy już ${people(v)}`],
+  };
+  const [tone, art, html] = E[e.what]?.() ?? ['plain', 'banner', esc(e.what)];
+  return { tone, art, html };
+}
+const SHORT: Record<string, string> = {
+  DroughtBegan: 'susza', FamineBegan: 'głód', PlagueBegan: 'zaraza', WarDeclared: 'wojna', BattleWon: 'przegrana obrona', BattleLost: 'odparty atak', Captured: 'podbój', Seceded: 'secesja', SettlersLeft: 'wyprawa osadników',
+  RulerDied: 'śmierć władcy', RulerCrowned: 'zmiana dynastii', PlagueEnded: 'niedawna zaraza', Founded: 'rozłam osady', WorldBegan: 'początek świata',
+};
+export const cause = (e: any) => e ? `${SHORT[e.what] ?? 'wcześniejsze zdarzenie'}${e.s && e.what !== 'WorldBegan' ? ` (${esc(e.s.name)})` : ''}` : '';
+
+export const LIFE = [() => 'przychodzi na świat', () => 'wkracza w dorosłość', (n: string) => `ślub, druga połowa: ${n}`, (n: string) => `rodzi się dziecko: ${n}`, (n: string) => `przeprowadzka do osady ${n}`, (n: string) => `współtworzy osadę ${n}`,
+  (n: string) => `walczy w bitwie o osadę ${n}`, () => 'przeżywa zarazę', (n: string) => `obejmuje rządy w narodzie ${n}`, (n: string) => `żegna swoją drugą połowę: ${n}`, (n: string) => `przeciera szlak handlowy do osady ${n}`];

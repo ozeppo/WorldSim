@@ -7,4 +7,4 @@ __pycache__
 target/
 node_modules/
 web/dist/
-web/public/worldsim.wasm
+web/src/worldsim.wasm
