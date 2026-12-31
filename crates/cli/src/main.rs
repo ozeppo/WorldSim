@@ -146,11 +146,13 @@ fn arts(cfg: Config, seeds: u32, years: u32) {
         let offs = |e: What| sim.events.iter().filter(|x| x.what == e).count();
         (first, held, order, [sim.living as usize, sim.settlements.iter().filter(|s| s.alive).count(), near(COPPER), near(TIN), near(IRON)], (lo, hi), [sim.totals.lost as usize, offs(What::ArtGone), offs(What::Landfall), offs(What::ShipLost)],
             [sim.tongues.iter().filter(|t| t.alive).count(), sim.creeds.iter().filter(|c| c.alive && c.believers > 20).count(), sim.tamed.len(), sim.contacts.len(), sim.strains.len(), sim.totals.ventures as usize, offs(What::Exodus)],
-            // Share of towns smelting copper or iron, with the ore in their own ground and without.
-            [true, false].map(|own| { let v: Vec<_> = sim.settlements.iter().filter(|s| s.alive && (s.lodes & (1 << COPPER | 1 << IRON) != 0) == own).collect(); (v.len(), v.iter().filter(|s| s.marks & 0b11110 != 0).count()) }))
+            // Share of towns smelting copper or iron, with a good deposit in their own ground and without.
+            [true, false].map(|own| { let v: Vec<_> = sim.settlements.iter().filter(|s| s.alive && (s.rich[0].max(s.rich[1]) >= 0.12) == own).collect(); (v.len(), v.iter().filter(|s| s.marks & 0b11110 != 0).count()) }),
+            // Where the first copper and the first iron came from: the ground of the inventors against that of everyone.
+            [(SMELTING, 1), (IRONWORK, 0)].map(|(m, k)| (sim.events.iter().find(|e| e.what == What::ArtBorn && e.val as u8 == m).map(|e| sim.settlements[e.s as usize].rich[k] >= 0.12), sim.settlements.iter().filter(|s| s.alive && s.rich[k] >= 0.12).count())))
     });
     println!("{:>5} {}  people towns  Cu  Sn  Fe  heat lo..hi  lost gone land wreck tongues creeds tamed contacts strains ventures exodus", "seed", NAMES.map(|n| format!("{n:>11}")).join(""));
-    for (s, (first, held, _, t, h, l, m, _)) in &rows {
+    for (s, (first, held, _, t, h, l, m, _, _)) in &rows {
         let cells: String = (0..MARKS).map(|m| first[m].map_or("          -".into(), |y| format!("{:>7.0}/{:<3}", y, held[m]))).collect();
         println!("{s:>5} {cells}  {:>6} {:>5} {:>3} {:>3} {:>3}  {:>4.0}..{:<4.0}  {:>4} {:>4} {:>4} {:>4}  {:?}", t[0], t[1], t[2], t[3], t[4], h.0, h.1, l[0], l[1], l[2], l[3], m);
     }
@@ -164,7 +166,12 @@ fn arts(cfg: Config, seeds: u32, years: u32) {
     }
     let sum = |k: usize| rows.iter().fold((0, 0), |a, r| (a.0 + r.1 .7[k].0, a.1 + r.1 .7[k].1));
     let (own, none) = (sum(0), sum(1));
-    println!("\nsmelting towns: {:.0}% of {} with ore nearby, {:.0}% of {} without", 100.0 * own.1 as f32 / own.0.max(1) as f32, own.0, 100.0 * none.1 as f32 / none.0.max(1) as f32, none.0);
+    for (k, metal) in ["copper", "iron"].iter().enumerate() {
+        let (born, own) = rows.iter().filter_map(|r| r.1.8[k].0).fold((0, 0), |a, o| (a.0 + 1, a.1 + o as usize));
+        let (all, rich) = rows.iter().fold((0, 0), |a, r| (a.0 + r.1.3[1], a.1 + r.1.8[k].1));
+        println!("first {metal}: {own} of {born} inventors sat on a good deposit, as do {:.0}% of all towns", 100.0 * rich as f32 / all.max(1) as f32);
+    }
+    println!("\nsmelting towns: {:.0}% of {} with a good deposit, {:.0}% of {} without", 100.0 * own.1 as f32 / own.0.max(1) as f32, own.0, 100.0 * none.1 as f32 / none.0.max(1) as f32, none.0);
     let mut orders = std::collections::BTreeMap::new();
     for r in &rows { *orders.entry(&r.1 .2).or_insert(0) += 1; }
     let mut orders: Vec<_> = orders.into_iter().collect();

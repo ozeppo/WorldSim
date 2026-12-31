@@ -122,12 +122,19 @@ pub const MARKS: usize = 8;
 /// Chance of a trial each time someone practises, with plenty at hand and an average temper.
 const TRIALS: f32 = 0.032;
 const WILD: f32 = 0.05;
+/// Ore for one honest firing.
+const CHARGE: f32 = 6.0;
 
 impl Sim {
     /// Goods a town has in store or in the ground, one bit each.
     pub(crate) fn at_hand(&self, s: usize) -> u32 {
         let town = &self.settlements[s];
-        (0..GOODS).filter(|g| town.stock[*g] > 0.8).fold(town.lodes | if town.shores { SHORES } else { 0 }, |m, g| m | 1 << g)
+        let mut have = (0..GOODS).filter(|g| town.stock[*g] > 0.8).fold(if town.shores { SHORES } else { 0 }, |m, g| m | 1 << g);
+        // A handful of traded ore or one thin vein keeps no furnace going.
+        for (k, g) in ORES.iter().enumerate() {
+            if town.stock[*g] < CHARGE && town.rich[k] < 0.12 { have &= !(1 << g); }
+        }
+        have
     }
 
     /// Practice: learn from someone first, then now and then imitate a better hand or try something new.
@@ -168,7 +175,12 @@ impl Sim {
             self.totals.trials += 1;
             // Whether ore ends up in the fire depends on how much of it lies about.
             let mut have = have;
-            for (k, g) in ORES.iter().enumerate() { if self.settlements[s].stock[*g] < 1.0 && !self.rng.chance(self.settlements[s].rich[k]) { have &= !(1 << g); } }
+            for (k, g) in ORES.iter().enumerate() { 
+                let (stock, rich) = (self.settlements[s].stock[*g], self.settlements[s].rich[k]);
+                if have >> g & 1 == 0 { continue; }
+                if !self.rng.chance(rich.max((stock / 40.0).min(0.5))) { have &= !(1 << g); }
+                else if d == FURNACE && rich < 0.12 { self.settlements[s].stock[*g] = (stock - 2.0).max(0.0); }
+            }
             let now = worth(d, &self.agents[i].ways[d].p, have);
             let mut p = self.agents[i].ways[d].p;
             // Mostly small changes to what already works; rarely a wild idea.
