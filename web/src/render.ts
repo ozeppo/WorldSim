@@ -89,7 +89,7 @@ void main(){
     float edge=9.; for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){ if(x==0&&y==0) continue; vec4 v=b(bt+ivec2(x,y)); if(me>.5?v.g!=me:v.r!=own){ vec2 m=vec2(bt)+vec2(x,y)+.5; edge=min(edge,length(max(abs(V-m)-.5,0.))); } }
     vec3 col=me>.5?hue(me):vec3(.96,.94,.88); float px=1./scale; float wdt=max(.10,1.6*px);
     float wash=sea(k)?.10:(sea(k)?0.:me>.5?.13:.03); if(land) wash=me>.5?.72:.25; c=mix(c,col,wash);
-    if(layer>=5&&!sea(k)&&L.b>.5){ float s=L.b/200.; vec3 r=layer==5?(s<.5?mix(vec3(.30,.12,.16),vec3(.85,.25,.12),s*2.):mix(vec3(.85,.25,.12),vec3(1.,.93,.55),s*2.-1.)):mix(vec3(.12,.20,.38),vec3(.45,.95,.98),s); c=mix(c,r,.85); }
+    if(layer>=5&&!sea(k)&&L.b>.5){ float s=L.b/200.; vec3 r=layer==7||layer==8?hue(L.b):layer==9?(L.b>250.?vec3(1.,.31,.63):s<.5?mix(vec3(.15,.25,.18),vec3(.85,.76,.29),s*2.):mix(vec3(.85,.76,.29),vec3(.71,.27,.18),min(s*2.-1.,1.))):layer==5?(s<.5?mix(vec3(.30,.12,.16),vec3(.85,.25,.12),s*2.):mix(vec3(.85,.25,.12),vec3(1.,.93,.55),s*2.-1.)):mix(vec3(.12,.20,.38),vec3(.45,.95,.98),s); c=mix(c,r,.85); }
     if(me>.5){ c=mix(c,col*.72,smoothstep(wdt*3.4,wdt,edge)*.45); c=mix(c,col*.62+.06,smoothstep(wdt+px,wdt-px*.5,edge)*.95); }
     else c=mix(c,vec3(.98),smoothstep(wdt+px,wdt-px*.5,edge)*.55*step(.45,fract((P.x+P.y)*1.6)));
   } else if(land&&!sea(k)) c=mix(c,vec3(dot(c,vec3(.33)))*1.1,.6);
@@ -146,7 +146,7 @@ const STRIDE = 9;
 const noise = (i: number, k: number) => { const v = Math.sin(i * 12.9898 + k * 78.233) * 43758.5453; return v - Math.floor(v); };
 
 /** Map layer to what the simulation should put in the spare tile channel. */
-const SHOW = [0, 0, 0, 1, 4, 2, 3];
+const SHOW = [0, 0, 0, 1, 4, 2, 3, 5, 6, 7];
 /** Tints for what lies in the ground, by good. */
 export const ORE: Record<number, RGB> = { 3: [0.62, 0.26, 0.20], 6: [0.80, 0.50, 0.30], 7: [0.25, 0.75, 0.62], 8: [0.80, 0.86, 0.92], 9: [1, 1, 1], 10: [1, 0.80, 0.20] };
 
@@ -341,7 +341,7 @@ export class Renderer {
       at(y + 0.5);
       if (afloat) this.push(x + 0.5, y + 0.9 + Math.sin(clock + i) * 0.04, 1.6 * big, 1.6 * big, index.boat, c);
       else {
-        if (k === 2) this.push(x + 0.5, y + 0.95, 1.25 * big, 1.25 * big, index.cart, c);
+        if (k === 2 || k === 4) this.push(x + 0.5, y + 0.95, 1.25 * big, 1.25 * big, index.cart, c);
         if (k === 0 || k === 3) this.push(x + 0.65, y + 0.5, 1.5 * big, 1.5 * big, index.banner, c);
         if (kind >= 10) this.push(x + 0.5, y - 0.5 + Math.sin(clock * 2) * 0.08, 1.5 * big, 1.5 * big, index.swords, plain);
       }

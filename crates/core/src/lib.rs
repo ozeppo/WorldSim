@@ -6,13 +6,16 @@
 #![recursion_limit = "256"]
 
 pub mod craft;
+pub mod culture;
 pub mod model;
 pub mod names;
+pub mod nature;
 pub mod path;
 pub mod rng;
 pub mod view;
 pub mod world;
 mod group;
+mod merchant;
 mod people;
 mod realm;
 mod town;
@@ -21,7 +24,7 @@ use model::*;
 use path::Paths;
 use rng::Rng;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use world::{World, NO_OWNER};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -82,11 +85,22 @@ pub struct Sim {
     pub living: u32,
     /// First time each achievement was seen: mark, tick, settlement.
     pub firsts: Vec<(u8, u32, u16)>,
+    /// First town to have bred each species: species, tick, settlement.
+    pub tamed: Vec<(u8, u32, u16)>,
+    pub tongues: Vec<Tongue>,
+    pub creeds: Vec<Creed>,
+    pub strains: Vec<Strain>,
+    /// Pairs of lands whose people have met.
+    pub contacts: BTreeSet<(u16, u16)>,
+    /// Where the climate is heading, when it next changes course, and the event of the last turn.
+    pub turn_to: f32,
+    pub turn_at: u32,
+    pub turn: Option<EventId>,
     #[serde(skip)]
     pub paths: Paths,
 }
 
-const SAVE_VERSION: u8 = 2;
+const SAVE_VERSION: u8 = 3;
 const SLOT: u32 = 0xF_FFFF;
 
 /// Crop growth now, for a place of the given mean warmth. The tropics grow all year,
@@ -94,7 +108,9 @@ const SLOT: u32 = 0xF_FFFF;
 pub fn season_growth(tick: u32, temp: f32) -> f32 {
     let q = (tick % YEAR / 90) as usize;
     let mix = |a: [f32; 4], b: [f32; 4], k: f32| a[q] + (b[q] - a[q]) * k.clamp(0.0, 1.0);
-    if temp < 0.45 { mix([0.3, 1.5, 0.9, 0.0], [0.9, 1.3, 1.6, 0.2], (temp - 0.12) / 0.33) } else { mix([0.9, 1.3, 1.6, 0.2], [1.0, 0.9, 1.1, 1.0], (temp - 0.45) / 0.35) }
+    // Beyond a point heat scorches more than it grows.
+    let scorch = 1.0 - ((temp - 0.92) * 1.3).clamp(0.0, 0.5);
+    scorch * if temp < 0.45 { mix([0.3, 1.5, 0.9, 0.0], [0.9, 1.3, 1.6, 0.2], (temp - 0.12) / 0.33) } else { mix([0.9, 1.3, 1.6, 0.2], [1.0, 0.9, 1.1, 1.0], (temp - 0.45) / 0.35) }
 }
 
 /// Runs of zero bytes, common over the sea, become a zero and a count.
@@ -134,7 +150,8 @@ impl Sim {
         let mut sim = Sim {
             cfg, tick: 0, rng, world, agents: vec![], free_agents: vec![], families: vec![], buildings: vec![], settlements: vec![],
             groups: vec![], nations: vec![], wars: vec![], bonds: BTreeMap::new(), droughts: vec![], events: vec![], next_event: 0,
-            history: vec![], totals: Totals::default(), living: 0, firsts: vec![], paths: Paths::default(),
+            history: vec![], totals: Totals::default(), living: 0, firsts: vec![], tamed: vec![], tongues: vec![], creeds: vec![], strains: vec![],
+            contacts: BTreeSet::new(), turn_to: 0.0, turn_at: YEAR * 40, turn: None, paths: Paths::default(),
         };
         sim.populate();
         sim
@@ -145,6 +162,8 @@ impl Sim {
         let start = self.log(What::WorldBegan, None, 0, |_| {});
         let bands = (self.cfg.people as usize / 20).max(1);
         let mut left = self.cfg.people as usize;
+        // Peoples of one land share a root; those of different lands have been apart for ages.
+        let mut roots: BTreeMap<u16, ([f32; SOUNDS], [f32; CUSTOMS])> = BTreeMap::new();
         // Every sizeable land has its own first people; small islands wait to be found.
         for b in 0..bands {
             let size = left / (bands - b);
@@ -166,6 +185,17 @@ impl Sim {
                     let female = self.rng.chance(0.5);
                     ids.push(self.spawn(site as u32, female, age, family, Some((mother, father))));
                 }
+            }
+            let root = *roots.entry(self.world.land[site]).or_insert_with(|| {
+                let r = &mut self.rng;
+                (std::array::from_fn(|_| r.bell() * 0.5), std::array::from_fn(|_| r.range(0.15, 0.85)))
+            });
+            let own: [f32; SOUNDS] = std::array::from_fn(|k| root.0[k] + self.rng.bell() * 0.09);
+            let ways: [f32; CUSTOMS] = std::array::from_fn(|k| (root.1[k] + self.rng.bell() * 0.12).clamp(0.0, 1.0));
+            for id in &ids {
+                let i = self.slot(*id).unwrap();
+                for k in 0..SOUNDS { self.agents[i].speech[k] = own[k] + self.rng.bell() * 0.03; }
+                for k in 0..CUSTOMS { self.agents[i].custom[k] = (ways[k] + self.rng.bell() * 0.08).clamp(0.0, 1.0); }
             }
             let mut stock = [0.0; GOODS];
             stock[FOOD] = size as f32 * 26.0;
@@ -236,11 +266,13 @@ impl Sim {
             if self.groups[g].alive { self.tick_group(g); }
         }
         if t % 60 == 0 { self.update_nations(); }
+        if t % 90 == 0 { self.count_minds(); }
         if t % 30 == 0 { self.sample(); }
     }
 
     fn weather(&mut self) {
         let t = self.tick;
+        if t % 30 == 0 { self.climate(); }
         for k in (0..self.droughts.len()).rev() {
             if t >= self.droughts[k].until {
                 let d = self.droughts.remove(k);
@@ -253,7 +285,7 @@ impl Sim {
             if self.rng.chance((0.055 * self.cfg.disasters * area).min(0.9)) {
                 let tile = self.rng.below(self.world.biome.len());
                 // Hot lands dry out far more often than cool ones.
-                if self.world.biome[tile].is_water() || !self.rng.chance(0.35 + self.world.temp[tile]) { return; }
+                if self.world.biome[tile].is_water() || !self.rng.chance(0.35 + self.world.mild(tile)) { return; }
                 let radius = self.rng.range(16.0, 38.0);
                 let last = self.rng.range(150.0, 560.0) as u32;
                 let growth = self.rng.range(0.15, 0.45);

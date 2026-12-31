@@ -76,7 +76,7 @@ function refresh(force = false) {
   if (!state.history.tick.length || (h.tick.at(-1) ?? 0) >= state.history.tick.at(-1)) state.history = h;
   if (state.pick?.kind === 'person' && !engine.json('agent', state.pick.id)) state.follow = false;
   header();
-  labels(true);
+  labels(true); legend();
   panels();
   river();
 }
@@ -152,11 +152,12 @@ function river() {
   const step = [1, 2, 5, 10, 20, 50, 100, 200, 500].find(s => w * s * YEAR / end > 64) ?? 1000;
   g.font = '500 14px "Alegreya Sans", sans-serif';
   for (let y = step; y * YEAR < end; y += step) { g.fillStyle = '#f8f1f633'; g.fillRect(X(y * YEAR), 0, 1, h); g.fillStyle = '#e8dbe8'; if (X(y * YEAR) < w - 34) g.fillText(String(y), X(y * YEAR) + 4, 15); }
+  const big = ui.matters(state.events);
   for (const e of state.events) {
     const tone = describe(e).tone;
     if (e.what === 'WarDeclared' || e.what === 'NationFell') { g.fillStyle = '#ff8674'; g.fillRect(X(e.tick) - 1, h - 12, 2, 12); }
     else if (e.what === 'NationFounded') { g.fillStyle = '#ffe08a'; g.fillRect(X(e.tick) - 1, h - 12, 2, 12); }
-    else if (tone === 'bad' && e.weight) { g.fillStyle = '#d9a6ff'; g.fillRect(X(e.tick) - 0.5, h - 6, 1, 6); }
+    else if (tone === 'bad' && big(e)) { g.fillStyle = '#d9a6ff'; g.fillRect(X(e.tick) - 0.5, h - 6, 1, 6); }
   }
   g.fillStyle = '#fff'; g.fillRect(Math.min(w - 2, now - 1), 0, 2, h);
   box.setAttribute('aria-valuemax', String(year(end))); box.setAttribute('aria-valuenow', String(year(engine.tick))); box.setAttribute('aria-valuetext', `Rok ${year(engine.tick)}`);
@@ -297,8 +298,9 @@ document.addEventListener('click', async e => {
   else if (d.do === 'dice') { const i = $<HTMLInputElement>('#f-seed'); i.value = String(Math.floor(Math.random() * 1e6)); }
 });
 document.addEventListener('input', e => { const i = e.target as HTMLInputElement; if (i.type === 'range') i.parentElement!.querySelector('output')!.textContent = ui.shown(i.name, +i.value); });
+function legend() { const l = $('#legend'), h = ui.legend(view.layer, state.world); if (l.dataset.h !== h) { l.dataset.h = h; l.innerHTML = h; } l.hidden = !h; }
 $('#layer').addEventListener('change', e => { view.layer = +(e.target as HTMLSelectElement).value; view.setTiles(engine, view.w, view.h); labels(true);
-  const l = $('#legend'); l.innerHTML = ui.legend(view.layer); l.hidden = !l.innerHTML; });
+  legend(); });
 document.addEventListener('submit', e => {
   e.preventDefault();
   const cfg = ui.read(e.target as HTMLFormElement);

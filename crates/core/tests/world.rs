@@ -61,6 +61,12 @@ fn check(sim: &Sim, seed: u32, year: u32) {
             assert!(placed.insert(*m), "{at}: listed twice");
         }
         for g in 0..GOODS { assert!(s.stock[g].is_finite() && s.stock[g] > -0.01, "{at}: stock {g} is {}", s.stock[g]); }
+        assert!(s.speech.iter().chain(&s.custom).chain(&s.seeds).all(|v| v.is_finite()), "{at}: culture of {}", s.name);
+        assert!(s.seeds.iter().all(|v| (0.0..=1.0).contains(v)), "{at}: seeds");
+        assert!(s.tongue == NONE16 || (s.tongue as usize) < sim.tongues.len(), "{at}: unknown language");
+        assert!(s.creed == NONE16 || (s.creed as usize) < sim.creeds.len(), "{at}: unknown faith");
+        assert!(s.germs == 0 || s.germs.ilog2() < sim.strains.len() as u32, "{at}: unknown disease");
+        for o in sim.settlements.iter().filter(|o| o.alive).take(3) { assert!((0.0..=1.0).contains(&sim.affinity(s.id as usize, o.id as usize)), "{at}"); }
         if s.nation != NONE16 { assert!(sim.nations[s.nation as usize].alive, "{at}: belongs to a fallen nation"); }
     }
     for g in sim.groups.iter().filter(|g| g.alive) {
@@ -90,6 +96,7 @@ fn switches_turn_systems_off() {
     let mut sim = Sim::new(Config { war: false, trade: false, disease: false, ..small(5) });
     run(&mut sim, 60);
     assert_eq!((sim.totals.war, sim.totals.caravans, sim.totals.plague), (0, 0, 0));
+    assert_eq!((sim.totals.ventures, sim.strains.len()), (0, 0));
 }
 
 #[test]
@@ -130,4 +137,65 @@ fn land_and_sea_zones_nest() {
             assert_eq!(w.cost(i, l).is_some(), w.zones[l as usize - 1][i] != 0);
         }
     }
+}
+
+/// Two roads to metal: a strong draught melts copper, a calm charcoal fire draws out iron.
+#[test]
+fn iron_does_not_need_copper() {
+    use worldsim_core::craft::*;
+    let (only_iron, only_copper) = (1 << IRON, 1 << COPPER);
+    let (calm, windy) = ([0.55, 0.9, 0.85, 0.0], [1.0, 0.9, 0.35, 0.0]);
+    assert!(matches!(best_metal(&calm, only_iron).unwrap().mark, IRONWORK | STEEL));
+    assert!(best_metal(&windy, only_iron).is_none());
+    assert_eq!(best_metal(&windy, only_copper).unwrap().mark, SMELTING);
+    // A kiln past its best burns more wood for no better pots.
+    assert!(pot_quality(930.0) > pot_quality(1050.0));
+    assert!(fuel(&calm) > fuel(&[0.4, 0.6, 0.2, 0.0]));
+}
+
+#[test]
+fn writing_needs_more_than_many_signs() {
+    use worldsim_core::craft::fidelity;
+    assert!(fidelity(&[1.0, 0.0, 0.8, 0.8]) < fidelity(&[0.4, 0.8, 0.8, 0.8]), "signs for sounds are easier to learn");
+    assert!(fidelity(&[0.5, 0.8, 0.8, 0.0]) < 0.5 * fidelity(&[0.5, 0.8, 0.8, 1.0]), "without teaching it stays with a few");
+}
+
+/// Knowledge has a price: where nothing is tried, nothing is spent, and the reverse.
+#[test]
+fn trials_happen_only_with_ingenuity() {
+    let mut dull = Sim::new(Config { ingenuity: 0.0, ..small(6) });
+    let mut keen = Sim::new(Config { ingenuity: 3.0, ..small(6) });
+    run(&mut dull, 50);
+    run(&mut keen, 50);
+    assert_eq!(dull.totals.trials, 0);
+    assert!(keen.totals.trials > 0);
+}
+
+/// A steady climate stays put; a restless one wanders, within limits.
+#[test]
+fn climate_wanders_only_when_asked() {
+    let mut calm = Sim::new(Config { disasters: 0.0, ..small(2) });
+    run(&mut calm, 60);
+    assert_eq!(calm.world.shift, 0.0);
+    let mut wild = Sim::new(Config { disasters: 2.0, ..small(2) });
+    run(&mut wild, 60);
+    assert!(wild.world.shift != 0.0 && wild.world.shift.abs() <= 0.15);
+}
+
+/// The same disease is far deadlier to a people who never met it than to one that grew up with it.
+#[test]
+fn isolation_leaves_people_defenceless() {
+    let mut sim = Sim::new(Config { trade: false, war: false, ..small(9) });
+    run(&mut sim, 40);
+    sim.strains = vec![Strain { virulence: 1.5, spread: 0.9, since: 0, town: 0, dead: 0, alive: true }];
+    for t in &mut sim.settlements { t.germs = 0; t.plague = None; }
+    for a in &mut sim.agents { a.immune = 0; a.sick = 0.0; }
+    let mut used = sim.clone();
+    for a in &mut used.agents { a.immune = 1; }
+    for w in [&mut sim, &mut used] {
+        w.totals.plague = 0;
+        for t in w.settlements.iter_mut().filter(|t| t.alive) { t.germs = 1; }
+        run(w, 6);
+    }
+    assert!(sim.totals.plague > 10 && sim.totals.plague > used.totals.plague * 3, "{} against {}", sim.totals.plague, used.totals.plague);
 }

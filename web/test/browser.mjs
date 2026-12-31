@@ -45,6 +45,15 @@ async function desktop() {
   await press(p, '#panel [data-town]');
   assert.match(await p.textContent('#inspect'), /Rynek/);
   await shot(p, 'town');
+  assert.match(await p.textContent('#inspect'), /Język: \S/);
+  assert.match(await p.textContent('#panel'), /Języki[\s\S]*Klimat i choroby/);
+  assert.doesNotMatch(await p.textContent('#panel') + await p.textContent('#inspect'), /undefined|NaN/);
+  for (const [v, name] of [['7', 'languages'], ['8', 'faiths'], ['9', 'diseases']]) {
+    await p.selectOption('#layer', v);
+    assert.ok((await p.textContent('#legend')).length > 3, name);
+    await shot(p, name);
+  }
+  await p.selectOption('#layer', '0');
   await press(p, '[data-do=random]');
   assert.match(await p.textContent('#inspect'), /Dlaczego|W drodze|Szuka|Wiezie|Wraca|Maszeruje|Przeprowadza/);
   await p.evaluate(() => { worldsim.view.cam.scale = 40; });

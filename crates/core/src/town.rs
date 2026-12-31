@@ -32,7 +32,7 @@ impl Sim {
             ore += w.ore[j].min(40.0);
         }
         if open < 45 { return -1.0; }
-        soil + (wood / 30.0).min(22.0) + (stone / 60.0).min(14.0) + (ore / 40.0).min(10.0) - (0.30 - w.temp[c]).max(0.0) * 60.0 + if w.coast[c] { 6.0 } else { 0.0 }
+        soil + (wood / 30.0).min(22.0) + (stone / 60.0).min(14.0) + (ore / 40.0).min(10.0) - (0.30 - w.mild(c)).max(0.0) * 60.0 - (w.mild(c) - 0.95).max(0.0) * 50.0 + if w.coast[c] { 6.0 } else { 0.0 }
     }
 
     /// The best of `tries` random sites, near `origin` when given as `(tile, min, max, boat level)`.
@@ -91,7 +91,8 @@ impl Sim {
         if parent.is_some() { wound = Some((e, self.tick)); }
         self.settlements.push(Settlement {
             id: s as u16, alive: true, name, tile: tile as u32, founded: self.tick, parent, nation, old_nation: NONE16, leader, stock,
-            price: BASE, grade: [0.6; 2], welfare: 60.0, settlers_after: self.tick + YEAR * 3, wound, ..Default::default()
+            price: BASE, grade: [0.6; 2], welfare: 60.0, tongue: NONE16, creed: NONE16, star: NOBODY, slack: 0.3, custom: [0.5; CUSTOMS],
+            shores: self.world.tiles_near(tile, 34).any(|j| self.world.land[j] != 0 && self.world.land[j] != self.world.land[tile] && self.world.land_size[self.world.land[j] as usize] > 60), settlers_after: self.tick + YEAR * 3, wound, ..Default::default()
         });
         let t = self.tick;
         for id in ids {
@@ -103,7 +104,10 @@ impl Sim {
         self.place(s, Kind::Warehouse, tile, 1.0);
         if let Some(p) = parent {
             self.sway(p, s as u16, 45.0);
+            self.settlements[s].tongue = self.settlements[p as usize].tongue;
         }
+        self.breed(s, [0.0; 2]);
+        self.take_stock_of_minds(s, 1);
         self.survey(s);
         self.meet_neighbours(s);
         self.update_market(s);
@@ -180,18 +184,26 @@ impl Sim {
         let r = 120.0 + (town.members.len() as f32).sqrt() * 9.0;
         let reach = self.paths.reach(&self.world, town.tile as usize, r.min(330.0) as u32);
         let mine = |j: usize| { let o = self.world.owner[j]; o == NO_OWNER || o as usize == s };
-        let pick = |test: &dyn Fn(usize) -> bool, cap: usize| {
-            reach.iter().filter(|(j, _)| mine(*j as usize) && self.world.building[*j as usize] == NO_BUILDING && test(*j as usize)).take(cap).map(|(j, c)| (*j, *c as u16)).collect::<Vec<_>>()
-        };
+        let ours: Vec<(u32, u16)> = reach.iter().filter(|(j, _)| mine(*j as usize)).map(|(j, c)| (*j, *c as u16)).collect();
+        let free: Vec<(u32, u16)> = ours.iter().copied().filter(|(j, _)| self.world.building[*j as usize] == NO_BUILDING).collect();
+        fn pick(free: &[(u32, u16)], test: impl Fn(usize) -> bool, cap: usize) -> Vec<(u32, u16)> { free.iter().copied().filter(|t| test(t.0 as usize)).take(cap).collect() }
         let w = &self.world;
-        let forage = pick(&|j| w.food[j] > 1.6, 70);
-        let chop = pick(&|j| w.wood[j] > 8.0, 40);
-        let quarry = pick(&|j| w.stone[j] > 5.0, 24);
-        let ground = pick(&|j| w.buildable(j), 900);
-        let dig = pick(&|j| w.ore[j] > 5.0 && matches!(w.lode[j] as usize, CLAY | SALT), 24);
-        let trap = pick(&|j| w.food[j] > 0.7 && crate::people::wild_good(w.biome[j]).is_some(), 40);
-        let lodes = reach.iter().filter(|(j, _)| mine(*j as usize) && w.ore[*j as usize] > 5.0).fold(0u32, |m, (j, _)| m | 1 << w.lode[*j as usize]);
+        let forage = pick(&free, |j| w.food[j] > 1.6, 70);
+        let chop = pick(&free, |j| w.wood[j] > 8.0, 40);
+        let quarry = pick(&free, |j| w.stone[j] > 5.0, 24);
+        let ground = pick(&free, |j| w.buildable(j), 900);
+        let dig = pick(&free, |j| w.ore[j] > 5.0 && matches!(w.lode[j] as usize, CLAY | SALT), 24);
+        let trap = pick(&free, |j| w.food[j] > 0.7 && crate::people::wild_good(w.biome[j]).is_some(), 40);
+        // A handful of veins makes a rich place; a single one is easily overlooked.
+        let (mut lodes, mut veins) = (0u32, [0f32; 4]);
+        for (j, _) in &ours {
+            let j = *j as usize;
+            if w.lode[j] == 0 || w.ore[j] <= 5.0 { continue; }
+            lodes |= 1 << w.lode[j];
+            if let Some(k) = ORES.iter().position(|g| *g == w.lode[j] as usize) { veins[k] += 1.0; }
+        }
         let town = &mut self.settlements[s];
+        town.rich = veins.map(|v| (v / 45.0).min(1.0));
         town.forage = forage;
         town.chop = chop;
         town.quarry = quarry;
@@ -233,6 +245,7 @@ impl Sim {
             if a.home != NO_BUILDING { housed += 1.0; }
             if a.sick > 0.0 { sick += 1; }
         }
+        self.take_stock_of_minds(s, round);
         let n = members.len() as f32;
         let safe = if self.settlements[s].wound.is_some_and(|w| t - w.1 < 90) { 0.0 } else { 1.0 };
         let hunger = hunger / n;
@@ -246,6 +259,8 @@ impl Sim {
             town.beds = beds;
             town.hunger = hunger;
             town.welfare += (welfare - town.welfare) * 0.25;
+            let spare = town.stock[FOOD] / n;
+            town.slack += (((spare - 3.0) / 9.0).clamp(0.0, 1.0) * ((town.welfare - 45.0) / 25.0).clamp(0.0, 1.0) - town.slack) * 0.1;
             town.peak = town.peak.max(members.len() as u32);
             if round % 5 == 0 {
                 town.history.push(members.len() as u16);
@@ -270,12 +285,15 @@ impl Sim {
         if round % 10 == 0 { self.meet_neighbours(s); }
         if round % 3 == 0 { self.take_stock_of_craft(s); }
         self.keep_warm(s);
+        let busy = { let x = &self.settlements[s]; [Action::Farm, Action::Herd].map(|a| x.workers[a as usize] as f32 / 3.0) };
+        self.breed(s, busy);
         self.update_market(s);
         if round % 2 == 0 { self.plan(s); }
         if round % 6 == 0 { self.drop_spent_fields(s); }
         self.hardship(s);
         if self.cfg.disease { self.disease(s, sick); }
         if self.cfg.trade && round % 3 == 1 { self.offer_trade(s); }
+        if self.cfg.trade && round % 4 == 3 { self.consider_venture(s); }
         if round % 5 == 2 { self.consider_leaving(s); }
     }
 
@@ -336,21 +354,21 @@ impl Sim {
         let growing = heads > town.beds as f32 * 0.9;
         let mut target = [0.0; GOODS];
         // Autumn stocks have to last the winter.
-        target[FOOD] = heads * [11.0, 12.0, 20.0, 15.0][season as usize];
+        target[FOOD] = heads * [11.0, 12.0, 20.0, 15.0][season as usize] * (0.75 + 0.5 * town.custom[THRIFT]);
         target[WOOD] = 26.0 + heads * if growing { 1.1 } else { 0.6 };
         target[STONE] = 12.0 + heads * if heads > 30.0 { 0.75 } else { 0.35 };
         // Ore is only worth something to people who can do something with it.
         let hot = if town.best[FURNACE].score > 0.0 { heat(&town.best[FURNACE].p) } else { 0.0 };
         let metals = if heads > 18.0 && open[Kind::Smithy as usize] > 0 { 4.0 + heads * 0.12 } else { 0.4 };
-        target[IRON] = if hot > IRON_AT { metals } else { 0.4 };
-        target[COPPER] = if hot > COPPER_AT - 90.0 { metals } else { 0.4 };
-        target[TIN] = if hot > COPPER_AT - 90.0 { metals * 0.3 } else { 0.2 };
+        target[IRON] = if hot > IRON_AT - 60.0 && reducing(&town.best[FURNACE].p) > 0.05 { metals } else { 0.15 };
+        target[COPPER] = if hot > COPPER_AT - 90.0 { metals } else { 0.15 };
+        target[TIN] = if hot > COPPER_AT - 90.0 { metals * 0.3 } else { 0.1 };
         target[CLAY] = if open[Kind::Smithy as usize] > 0 { 5.0 + heads * 0.12 } else { 0.4 };
         target[POTS] = 1.0 + heads * 0.22;
         target[SALT] = 1.0 + heads * 0.14;
         target[GOLD] = 0.3 + (heads - 40.0).max(0.0) * 0.06;
         target[SPICES] = 0.3 + (heads - 25.0).max(0.0) * 0.07;
-        let chill = (0.42 - self.world.temp[town.tile as usize]).max(0.0);
+        let chill = (0.42 - self.world.mild(town.tile as usize)).max(0.0);
         target[FURS] = 0.5 + heads * (0.04 + chill * 1.6);
         target[WOOD] += heads * chill * 5.0;
         target[TOOLS] = 1.0 + adults * 0.10;
@@ -361,7 +379,8 @@ impl Sim {
         let shoal = town.buildings.iter().map(|b| &self.buildings[*b as usize]).filter(|b| b.kind == Kind::Port).map(|b| self.world.fish(b.tile as usize)).fold(0.0, f32::max);
         let wild = town.trap.first().and_then(|j| crate::people::wild_good(self.world.biome[j.0 as usize])).unwrap_or(FURS);
         let soil = self.farm_soil(s);
-        let growth = crate::season_growth(self.tick, self.world.temp[town.tile as usize]) * self.growth_at(town.tile as usize);
+        let growth = crate::season_growth(self.tick, self.world.mild(town.tile as usize)) * self.growth_at(town.tile as usize);
+        let kept_well = [self.husbandry(s, false), self.husbandry(s, true)];
         let town = &mut self.settlements[s];
         town.target = target;
         for g in 0..GOODS {
@@ -371,7 +390,7 @@ impl Sim {
         // Stored food spoils, and heaps beyond what is needed spoil faster.
         let excess = (town.stock[FOOD] - target[FOOD]).max(0.0);
         let kept = 1.0 - 0.32 * (town.stock[POTS] / target[POTS]).min(1.0) - 0.28 * (town.stock[SALT] / target[SALT]).min(1.0);
-        let warm = 0.6 + self.world.temp[town.tile as usize].clamp(0.0, 1.0) * 0.7;
+        let warm = 0.6 + self.world.mild(town.tile as usize).clamp(0.0, 1.0) * 0.7;
         town.stock[FOOD] -= (town.stock[FOOD] * 0.013 + excess * 0.05) * kept * warm;
         // Pots break, salt is eaten, spices fade, gold gets lost.
         for (g, rate) in [(POTS, 0.012), (SALT, 0.020), (SPICES, 0.020), (GOLD, 0.003), (TOOLS, 0.003), (WEAPONS, 0.002)] { town.stock[g] *= 1.0 - rate; }
@@ -385,8 +404,8 @@ impl Sim {
         set(Action::Forage, p[FOOD] * 5.5 / (8.0 + trips[0] * 2.0) * has(town.forage.len()), (town.forage.len() as f32 * 0.4).min(adults * 0.7));
         set(Action::Chop, p[WOOD] * 8.5 / (12.0 + trips[1] * 2.0) * has(town.chop.len()), adults * 0.4);
         set(Action::Quarry, p[STONE] * 5.5 / (12.0 + trips[2] * 2.0) * has(town.quarry.len()), adults * 0.35);
-        set(Action::Farm, p[FOOD] * 9.5 * soil * growth / 32.0, open[Kind::Farm as usize] as f32);
-        set(Action::Herd, p[FOOD] * 5.0 / 30.0, open[Kind::Pasture as usize] as f32);
+        set(Action::Farm, p[FOOD] * 9.5 * soil * growth * kept_well[0] / 32.0, open[Kind::Farm as usize] as f32);
+        set(Action::Herd, p[FOOD] * 5.0 * kept_well[1] / 30.0, open[Kind::Pasture as usize] as f32);
         let ores = ORES.iter().filter(|g| town.lodes >> **g & 1 == 1).map(|g| p[*g] * if *g == GOLD { 0.33 } else { 1.0 }).fold(0.0, f32::max);
         set(Action::Mine, ores * 6.0 / 36.0, open[Kind::Mine as usize] as f32);
         let made = {
@@ -455,7 +474,7 @@ impl Sim {
             let need = 26.0 * p[FOOD] + 20.0 * (1.0 - jobs / (adults * 0.45).max(1.0));
             let full = if c(Kind::Farm) > 1.0 && busy(Action::Farm) < 0.35 { 0.4 } else { 1.0 };
             add(Kind::Farm, need * full, PlanWhy::FoodPrice);
-            add(Kind::Pasture, need * full * if c(Kind::Pasture) * 2.5 < c(Kind::Farm) { 1.08 } else { 0.72 }, PlanWhy::FoodPrice);
+            add(Kind::Pasture, need * full * (self.husbandry(s, true) / self.husbandry(s, false)).min(1.3) * if c(Kind::Pasture) * 2.5 < c(Kind::Farm) { 1.08 } else { 0.72 }, PlanWhy::FoodPrice);
         }
         if heads > 24.0 && c(Kind::Mine) < 1.0 + (heads / 90.0).floor() { add(Kind::Mine, 14.0 * ORES.iter().filter(|g| town.lodes >> **g & 1 == 1).map(|g| p[*g].min(6.0) * if *g == GOLD { 0.4 } else { 1.0 }).fold(0.0, f32::max), PlanWhy::IronPrice); }
         if heads > 18.0 && c(Kind::Smithy) < 1.0 + (heads / 110.0).floor() { add(Kind::Smithy, 9.0 * p[TOOLS].max(p[POTS] * 1.5).min(6.0), PlanWhy::ToolPrice); }
@@ -533,13 +552,19 @@ impl Sim {
         let t = self.tick;
         let tile = self.settlements[s].tile;
         let dry = self.droughts.iter().find(|d| self.world.dist(d.tile as usize, tile as usize) < d.radius).map(|d| d.event);
+        // Has the climate moved against this place?
+        let (was, now) = (self.world.temp[tile as usize], self.world.mild(tile as usize));
+        let hard = (now < 0.5 && now < was - 0.03) || (now > 0.85 && now > was + 0.03);
+        let turn = self.turn;
         let town = &mut self.settlements[s];
+        town.plight = (town.plight + if town.famine.is_some() || town.welfare < 44.0 { 1.0 } else { -0.4 }).clamp(0.0, 90.0);
         if dry.is_some() { town.wound = Some((dry.unwrap(), t)); }
         town.drought = dry;
         let per_head = town.stock[FOOD] / town.members.len().max(1) as f32;
         match town.famine {
             None if per_head < 0.6 && town.hunger > 62.0 => {
-                let cause = dry.or(town.plague).or(town.wound.filter(|w| t - w.1 < YEAR * 2).map(|w| w.0));
+                let cold = turn.filter(|_| hard);
+                let cause = dry.or(town.plague).or(town.wound.filter(|w| t - w.1 < YEAR * 2).map(|w| w.0)).or(cold);
                 town.famine_deaths = 0;
                 let e = self.log(What::FamineBegan, cause, tile, |e| e.s = s as u16);
                 self.settlements[s].famine = Some(e);
@@ -560,53 +585,6 @@ impl Sim {
         town.unrest = (town.unrest + if town.welfare < 48.0 { (48.0 - town.welfare) * 0.12 } else { -0.8 }).clamp(0.0, 100.0);
     }
 
-    fn disease(&mut self, s: usize, sick: u32) {
-        let t = self.tick;
-        let town = &self.settlements[s];
-        let tile = town.tile;
-        let heads = town.members.len() as f32;
-        match town.plague {
-            None if sick > 0 => {}
-            None => {
-                let crowd = (heads / (town.beds as f32 + 8.0)).min(2.5);
-                let risk = 0.000028 * (heads - 35.0).max(0.0) * crowd * if self.world.temp[tile as usize] > 0.75 { 1.7 } else { 1.0 } * if town.hunger > 60.0 { 2.5 } else { 1.0 };
-                if self.rng.chance(risk.min(0.02)) {
-                    let cause = self.settlements[s].famine;
-                    let virulence = self.rng.range(0.4, 1.7);
-                    self.outbreak(s, virulence, cause);
-                }
-            }
-            Some(e) if sick == 0 => {
-                let dead = town.plague_deaths;
-                self.settlements[s].plague = None;
-                self.settlements[s].wound = Some((e, t));
-                self.log(What::PlagueEnded, Some(e), tile, |x| { x.s = s as u16; x.val = dead as f32; });
-            }
-            Some(_) => {
-                let p = (sick as f32 / heads * 0.75 + 0.01).min(0.55);
-                for id in town.members.clone() {
-                    let Some(i) = self.slot(id) else { continue };
-                    if self.agents[i].sick <= 0.0 && self.agents[i].immune_until < t && self.rng.chance(p) { self.agents[i].sick = self.rng.range(30.0, 80.0); }
-                }
-            }
-        }
-    }
-
-    pub(crate) fn outbreak(&mut self, s: usize, virulence: f32, cause: Option<EventId>) {
-        if self.settlements[s].plague.is_some() || self.settlements[s].members.is_empty() { return; }
-        let tile = self.settlements[s].tile;
-        let e = self.log(What::PlagueBegan, cause, tile, |e| e.s = s as u16);
-        self.settlements[s].plague = Some(e);
-        self.settlements[s].plague_deaths = 0;
-        self.settlements[s].virulence = virulence;
-        self.settlements[s].wound = Some((e, self.tick));
-        for _ in 0..3 {
-            let m = &self.settlements[s].members;
-            let id = m[self.rng.below(m.len())];
-            if let Some(i) = self.slot(id) { self.agents[i].sick = self.rng.range(30.0, 70.0); }
-        }
-    }
-
     /// Sends a caravan where the price gap pays for the walk, or relief to a starving compatriot.
     fn offer_trade(&mut self, s: usize) {
         let town = &self.settlements[s];
@@ -617,11 +595,12 @@ impl Sim {
             if !other.alive || other.plague.is_some() || self.at_war(town.nation, other.nation) { continue; }
             let bond = self.bond(s as u16, o);
             if bond < -45.0 { continue; }
-            let kin = town.nation != NONE16 && town.nation == other.nation;
+            let kin = town.nation != NONE16 && town.nation == other.nation || town.creed != NONE16 && town.creed == other.creed && town.devout > 0.6;
+            let trust = 0.6 + 0.8 * self.affinity(s, o as usize);
             for g in 0..GOODS {
                 let spare = town.stock[g] - town.target[g] * 0.55;
                 if spare < 4.0 { continue; }
-                let gain = (other.price[g] / town.price[g].max(0.05) - 1.35) * (spare.min(40.0) * town.price[g]).min(40.0) - d as f32 * 0.32 + bond * 0.05;
+                let gain = (other.price[g] / town.price[g].max(0.05) - 1.35) * (spare.min(40.0) * town.price[g]).min(40.0) * trust - d as f32 * 0.32 + bond * 0.05;
                 let relief = g == FOOD && other.famine.is_some() && (kin || bond > 35.0) && spare > 15.0;
                 let score = gain + if relief { 60.0 } else { 0.0 };
                 if score > best.map_or(3.0, |b| b.0) { best = Some((score, o, g, relief)); }
@@ -637,6 +616,8 @@ impl Sim {
         let cause = if relief { self.settlements[o as usize].famine } else { None };
         if self.depart(GroupKind::Caravan, s, o, self.settlements[o as usize].tile as usize, adults, cargo, sea, cause) {
             self.settlements[s].stock[g] -= load;
+            let last = self.groups.len() - 1;
+            self.provision(last, s);
             self.settlements[s].caravans += 1;
             self.totals.caravans += 1;
             self.groups.iter_mut().filter(|x| x.alive && x.from == s as u16 && x.to == o).last().unwrap().relief = relief;
@@ -706,6 +687,23 @@ impl Sim {
                 return;
             }
         }
+        // When year after year brings nothing, everyone leaves together.
+        if self.settlements[s].plight > 40.0 && (8.0..160.0).contains(&heads) && self.settlements[s].plague.is_none() && self.rng.chance(0.25) {
+            let sea = self.settlements[s].boat;
+            if let Some(site) = self.find_site(Some((tile, 18.0, 120.0, sea)), 400) {
+                let all: Vec<Id> = self.settlements[s].members.iter().copied().filter(|m| self.agent(*m).is_some_and(|a| a.group == NONE16)).collect();
+                let n = all.len() as f32;
+                let cargo = self.settlements[s].stock.map(|v| v * 0.6);
+                let cause = self.settlements[s].famine.or(self.settlements[s].wound.map(|w| w.0)).or(self.turn);
+                if all.len() >= 6 && self.depart(GroupKind::Settlers, s, NONE16, site, all, cargo, sea, None) {
+                    self.settlements[s].stock = [0.0; GOODS];
+                    let e = self.log(What::Exodus, cause, tile as u32, |e| { e.s = s as u16; e.val = n; });
+                    self.groups.last_mut().unwrap().cause = Some(e);
+                    self.settlements[s].wound = Some((e, t));
+                }
+                return;
+            }
+        }
         // A single family looks for a better life nearby.
         let town = &self.settlements[s];
         if town.welfare > 62.0 || town.near.is_empty() || heads < 3.0 { return; }
@@ -713,7 +711,7 @@ impl Sim {
             let x = &self.settlements[*o as usize];
             x.alive && x.plague.is_none() && x.famine.is_none() && x.welfare > town.welfare + 14.0 && self.bond(s as u16, *o) > -30.0 && !self.at_war(town.nation, x.nation)
         }).max_by(|a, b| {
-            let v = |n: &(u16, u16)| self.settlements[n.0 as usize].welfare - n.1 as f32 * 0.4;
+            let v = |n: &(u16, u16)| self.settlements[n.0 as usize].welfare - n.1 as f32 * 0.4 + self.affinity(s, n.0 as usize) * 22.0;
             v(a).total_cmp(&v(b))
         }).copied();
         let Some((o, _)) = better else { return };
@@ -752,6 +750,8 @@ impl Sim {
         town.plans = vec![];
         town.marks = 0;
         town.boat = 0;
+        town.germs = 0;
+        town.record = 0.0;
         for b in buildings {
             let b = &mut self.buildings[b as usize];
             b.ruin = true;

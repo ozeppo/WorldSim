@@ -65,11 +65,13 @@ impl Sim {
             settlement: NONE16, group: NONE16, home: NO_BUILDING, tile, mv: 0, path: vec![],
             fx: x as f32, fy: y as f32, pfx: x as f32, pfy: y as f32,
             hunger: r.range(5.0, 30.0), energy: r.range(60.0, 100.0), social: r.range(0.0, 60.0), faith: r.range(40.0, 90.0),
-            health: 100.0, sick: 0.0, immune_until: 0, pouch: 3.0, wealth: 5.0, tool: 0.0, tool_grade: 0.0, weapon: 0.0, ways: Default::default(),
+            health: 100.0, sick: 0.0, pouch: 3.0, wealth: 5.0, tool: 0.0, tool_grade: 0.0, weapon: 0.0, ways: Default::default(),
+            speech: [0.0; SOUNDS], custom: [0.5; CUSTOMS], creed: NONE16, zeal: 0.0, immune: 0, strain: 0, resist: r.range(0.1, 0.6),
             bold: r.f(), sociable: r.f(), skill: [0.0; ACTIONS], mother: NOBODY, father: NOBODY, parents: [NOBODY; 2], spouse: NOBODY, children: 0,
             friends: vec![], task: Task::default(), reason: Reason::default(), story: vec![(self.tick, Life::Born, NOBODY)],
         };
         for s in &mut a.skill { *s = r.range(0.0, 0.35); }
+        let mut bred = None;
         if let Some((m, f)) = parents {
             a.mother = m;
             a.father = f;
@@ -80,10 +82,12 @@ impl Sim {
                 let (d1, d2) = (self.rng.bell() * 0.16, self.rng.bell() * 0.16);
                 a.bold = mix(self.agents[m].bold, self.agents[f].bold, d1);
                 a.sociable = mix(self.agents[m].sociable, self.agents[f].sociable, d2);
+                bred = Some((m, f));
                 for k in 0..ACTIONS { a.skill[k] += (self.agents[m].skill[k] + self.agents[f].skill[k]) * 0.08; }
             }
         }
         if slot as usize == self.agents.len() { self.agents.push(a) } else { self.agents[slot as usize] = a }
+        if let Some((m, f)) = bred { self.bring_up(slot as usize, m, f); }
         let fam = &mut self.families[family as usize];
         fam.living += 1;
         fam.total += 1;
@@ -157,7 +161,7 @@ impl Sim {
         let grown = age >= ADULT;
         a.hunger = (a.hunger + if grown { 0.8 } else { 0.5 }).min(100.0);
         a.social = (a.social + 0.18 + a.sociable * 0.3).min(100.0);
-        a.faith = (a.faith - 0.10).max(0.0);
+        a.faith = (a.faith - 0.10 - 0.05 * a.zeal).max(0.0);
         let busy = matches!(a.task.stage, Stage::Going | Stage::Working | Stage::Returning);
         if busy && a.task.action != Action::Rest { a.energy = (a.energy - if a.task.stage == Stage::Working { 0.8 } else { 0.4 }).max(0.0); }
         if a.hunger > 40.0 && a.pouch > 0.0 {
@@ -170,7 +174,7 @@ impl Sim {
             a.sick -= 1.0;
             a.energy = (a.energy - 0.3).max(0.0);
             if a.sick <= 0.0 {
-                a.immune_until = t + YEAR * 6;
+                a.immune |= 1 << a.strain;
                 a.tell(t, Life::SurvivedPlague, NOBODY);
             }
         }
@@ -206,7 +210,7 @@ impl Sim {
         let t = self.tick;
         let s = self.agents[i].settlement;
         if self.agents[i].sick > 0.0 {
-            let v = if s != NONE16 { self.settlements[s as usize].virulence.max(0.6) } else { 0.8 };
+            let v = self.strains[self.agents[i].strain as usize].virulence * (1.30 - 0.85 * self.agents[i].resist);
             let frail = if age < 5.0 || age > 50.0 { 1.6 } else { 1.0 };
             self.agents[i].health -= v * frail * self.rng.range(4.0, 14.0);
         }
@@ -239,6 +243,7 @@ impl Sim {
         let a = &self.agents[i];
         let mut c = Choice { best: Action::Idle, reason: Reason { score: 8.0, ..Default::default() }, all: [(Action::Idle, 0.0); ACTIONS], n: 0 };
         let mut whim = [0f32; ACTIONS];
+        let taboo = if a.creed == NONE16 { Action::Idle } else { self.creeds[a.creed as usize].taboo };
         for w in &mut whim { *w = self.rng.range(-5.0, 5.0); }
         let tired = 1.0 - a.energy / 100.0;
         c.offer(Action::Rest, &[(Factor::Fatigue, tired * tired * 115.0)]);
@@ -256,7 +261,7 @@ impl Sim {
                 if load >= 1.0 { continue; }
                 let pull = 60.0 * value / (value + 0.4);
                 let habit = if a.task.action == *w { 4.0 } else { 0.0 };
-                c.offer(*w, &[(Factor::Demand, 18.0 + pull), (Factor::Skill, (a.skill[n] - 0.3) * 16.0), (Factor::Crowding, -22.0 * load), (Factor::Habit, habit), (Factor::Whim, whim[k + 3])]);
+                c.offer(*w, &[(Factor::Demand, 18.0 + pull), (Factor::Skill, (a.skill[n] - 0.3) * 16.0), (Factor::Crowding, -22.0 * load), (Factor::Habit, habit), (if *w == taboo { Factor::Taboo } else { Factor::Whim }, if *w == taboo { -55.0 * a.zeal } else { whim[k + 3] })]);
             }
         }
         let (action, reason) = c.finish();
@@ -427,7 +432,15 @@ impl Sim {
         let mut yielded = 0.0;
         match task.action {
             Action::Eat => self.visit_store(i, s),
-            Action::Pray => self.agents[i].faith = (self.agents[i].faith + 70.0).min(100.0),
+            Action::Pray => {
+                let creed = self.agents[i].creed;
+                let strict = if creed == NONE16 { 0.0 } else { self.creeds[creed as usize].strict };
+                let a = &mut self.agents[i];
+                a.faith = (a.faith + 70.0).min(100.0);
+                if creed != NONE16 { a.zeal += (0.45 + 0.5 * strict - a.zeal) * 0.25; }
+                // Temples and stores are where counting and noting down pays.
+                if self.settlements[s].members.len() > 45 && self.rng.chance(0.10) { self.practise(i, s, RECORD); }
+            }
             Action::Socialize => self.mingle(i, s),
             Action::Forage => {
                 yielded = (7.0 * craft).min(self.world.food[tile]);
@@ -442,18 +455,18 @@ impl Sim {
                 self.world.stone[tile] -= yielded;
             }
             Action::Farm if self.buildings[task.building as usize].kind == Kind::Farm => {
-                let growth = season_growth(t, self.world.temp[tile]) * self.growth_at(tile);
+                let growth = season_growth(t, self.world.mild(tile)) * self.growth_at(tile);
                 let mut soil = 0.0;
                 let base = self.buildings[task.building as usize].tile as usize;
                 for k in [0, 1, self.world.w as usize, self.world.w as usize + 1] {
                     soil += self.world.soil[base + k] * 0.25;
                     self.world.soil[base + k] = (self.world.soil[base + k] - 0.0024 * growth).max(0.05);
                 }
-                yielded = 8.6 * craft * soil * growth;
+                yielded = 8.6 * craft * soil * growth * self.husbandry(s, false);
             }
             Action::Herd => {
                 let growth = 0.5 + 0.5 * self.growth_at(tile);
-                yielded = 5.0 * craft * (0.45 + self.world.soil[tile].min(0.7)) * growth;
+                yielded = 5.0 * craft * (0.45 + self.world.soil[tile].min(0.7)) * growth * self.husbandry(s, true);
             }
             Action::Mine => {
                 // Miners follow whichever ore around the shaft fetches the most.
@@ -544,7 +557,7 @@ impl Sim {
             }
         }
         let (_, good, n, grade, used, mark) = best;
-        let fuel = n * 0.8;
+        let fuel = n * if mark == 99 { 0.1 } else { fuel(&way) };
         if n <= 0.2 || town.stock[WOOD] < fuel { return 0.0; }
         town.stock[WOOD] -= fuel;
         for (g, share) in used { town.stock[g] = (town.stock[g] - n * share * if good == POTS { 2.0 } else { 1.5 }).max(0.0); }
@@ -587,6 +600,7 @@ impl Sim {
             }
         }
         self.agents[j].social = (self.agents[j].social - 30.0).max(0.0);
+        self.rub_off(i, j, s);
         self.court(i, s);
     }
 

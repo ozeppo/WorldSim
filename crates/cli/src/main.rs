@@ -133,7 +133,7 @@ fn worlds<T: Send>(cfg: Config, seeds: u32, years: u32, look: impl Fn(&Sim, f64)
 /// If know-how were scripted, every world would show the same order at about the same time.
 fn arts(cfg: Config, seeds: u32, years: u32) {
     use worldsim_core::craft::*;
-    const NAMES: [&str; MARKS] = ["pots", "copper", "bronze", "iron", "steel", "sail", "opensea"];
+    const NAMES: [&str; MARKS] = ["pots", "copper", "bronze", "iron", "steel", "sail", "opensea", "writing"];
     let rows = worlds(cfg, seeds, years, |sim, _| {
         let mut first = [None; MARKS];
         for (m, t, _) in &sim.firsts { first[*m as usize] = Some(*t as f32 / YEAR as f32); }
@@ -144,12 +144,15 @@ fn arts(cfg: Config, seeds: u32, years: u32) {
         let heats: Vec<f32> = sim.settlements.iter().filter(|s| s.alive && s.best[FURNACE].score > 0.0).map(|s| heat(&s.best[FURNACE].p)).collect();
         let (lo, hi) = heats.iter().fold((9999f32, 0f32), |a, h| (a.0.min(*h), a.1.max(*h)));
         let offs = |e: What| sim.events.iter().filter(|x| x.what == e).count();
-        (first, held, order, [sim.living as usize, sim.settlements.iter().filter(|s| s.alive).count(), near(COPPER), near(TIN), near(IRON)], (lo, hi), [sim.totals.lost as usize, offs(What::ArtGone), offs(What::Landfall), offs(What::ShipLost)])
+        (first, held, order, [sim.living as usize, sim.settlements.iter().filter(|s| s.alive).count(), near(COPPER), near(TIN), near(IRON)], (lo, hi), [sim.totals.lost as usize, offs(What::ArtGone), offs(What::Landfall), offs(What::ShipLost)],
+            [sim.tongues.iter().filter(|t| t.alive).count(), sim.creeds.iter().filter(|c| c.alive && c.believers > 20).count(), sim.tamed.len(), sim.contacts.len(), sim.strains.len(), sim.totals.ventures as usize, offs(What::Exodus)],
+            // Share of towns smelting copper or iron, with the ore in their own ground and without.
+            [true, false].map(|own| { let v: Vec<_> = sim.settlements.iter().filter(|s| s.alive && (s.lodes & (1 << COPPER | 1 << IRON) != 0) == own).collect(); (v.len(), v.iter().filter(|s| s.marks & 0b11110 != 0).count()) }))
     });
-    println!("{:>5} {}  people towns  Cu  Sn  Fe  heat lo..hi  lost gone land wreck", "seed", NAMES.map(|n| format!("{n:>11}")).join(""));
-    for (s, (first, held, _, t, h, l)) in &rows {
+    println!("{:>5} {}  people towns  Cu  Sn  Fe  heat lo..hi  lost gone land wreck tongues creeds tamed contacts strains ventures exodus", "seed", NAMES.map(|n| format!("{n:>11}")).join(""));
+    for (s, (first, held, _, t, h, l, m, _)) in &rows {
         let cells: String = (0..MARKS).map(|m| first[m].map_or("          -".into(), |y| format!("{:>7.0}/{:<3}", y, held[m]))).collect();
-        println!("{s:>5} {cells}  {:>6} {:>5} {:>3} {:>3} {:>3}  {:>4.0}..{:<4.0}  {:>4} {:>4} {:>4} {:>4}", t[0], t[1], t[2], t[3], t[4], h.0, h.1, l[0], l[1], l[2], l[3]);
+        println!("{s:>5} {cells}  {:>6} {:>5} {:>3} {:>3} {:>3}  {:>4.0}..{:<4.0}  {:>4} {:>4} {:>4} {:>4}  {:?}", t[0], t[1], t[2], t[3], t[4], h.0, h.1, l[0], l[1], l[2], l[3], m);
     }
     println!("\nyear first seen (quartiles), and share of worlds that got there:");
     for m in 0..MARKS {
@@ -159,6 +162,9 @@ fn arts(cfg: Config, seeds: u32, years: u32) {
         let q = |p: f32| y[((y.len() - 1) as f32 * p) as usize];
         println!("  {:<8} {:>4.0} | {:>4.0} {:>4.0} {:>4.0} | {:>4.0}   {:>3.0}%", NAMES[m], q(0.0), q(0.25), q(0.5), q(0.75), q(1.0), 100.0 * y.len() as f32 / rows.len() as f32);
     }
+    let sum = |k: usize| rows.iter().fold((0, 0), |a, r| (a.0 + r.1 .7[k].0, a.1 + r.1 .7[k].1));
+    let (own, none) = (sum(0), sum(1));
+    println!("\nsmelting towns: {:.0}% of {} with ore nearby, {:.0}% of {} without", 100.0 * own.1 as f32 / own.0.max(1) as f32, own.0, 100.0 * none.1 as f32 / none.0.max(1) as f32, none.0);
     let mut orders = std::collections::BTreeMap::new();
     for r in &rows { *orders.entry(&r.1 .2).or_insert(0) += 1; }
     let mut orders: Vec<_> = orders.into_iter().collect();

@@ -50,6 +50,11 @@ pub struct World {
     /// Yearly mean warmth: about 0 at the poles, 1 at the equator.
     #[serde(skip)]
     pub temp: Vec<f32>,
+    /// How far the climate has wandered from that mean by now.
+    pub shift: f32,
+    /// Regions where useful plants and animals grow wild: species, centre, radius.
+    #[serde(skip)]
+    pub wild: Vec<(u8, u32, f32)>,
     /// Current soil quality; farming lowers it, fallow restores it to `soil_max`.
     pub soil: Vec<f32>,
     #[serde(skip)]
@@ -124,6 +129,8 @@ impl World {
         })
     }
     pub fn walkable(&self, i: usize) -> bool { self.biome[i].walk_cost().is_some() }
+    /// Mean warmth in the present climate.
+    pub fn mild(&self, i: usize) -> f32 { self.temp[i] + self.shift }
     pub fn buildable(&self, i: usize) -> bool {
         self.building[i] == NO_BUILDING
             && !matches!(self.biome[i], Biome::River | Biome::Mountain | Biome::Snow | Biome::Marsh)
@@ -145,8 +152,8 @@ impl World {
     }
     /// Warmth right now; seasons swing harder away from the equator.
     pub fn warmth(&self, i: usize, tick: u32) -> f32 {
-        let swing = (1.1 - self.temp[i]).clamp(0.05, 0.8) * 0.5;
-        self.temp[i] + swing * [0.0, 0.55, 0.0, -0.6][(tick % crate::model::YEAR / 90) as usize]
+        let swing = (1.1 - self.mild(i)).clamp(0.05, 0.8) * 0.5;
+        self.mild(i) + swing * [0.0, 0.55, 0.0, -0.6][(tick % crate::model::YEAR / 90) as usize]
     }
     /// Richness of fishing off a landing place; the open sea beats a pond.
     pub fn fish(&self, i: usize) -> f32 { let n = self.tiles_near(i, 4).filter(|j| self.biome[*j].is_water() && self.biome[*j] != Biome::Ice).count(); (0.35 + n as f32 / 30.0).min(1.0) }
@@ -156,6 +163,7 @@ impl World {
         let n = f.biome.len();
         if f.w != self.w || f.h != self.h || [self.soil.len(), self.food.len(), self.wood.len(), self.stone.len(), self.ore.len(), self.wear.len(), self.owner.len(), self.building.len()].iter().any(|l| *l != n) { return false; }
         (self.biome, self.elev, self.temp, self.soil_max, self.wood_max, self.lode) = (f.biome, f.elev, f.temp, f.soil_max, f.wood_max, f.lode);
+        self.wild = f.wild;
         (self.land, self.land_size, self.fresh_dist, self.coast, self.off, self.zones) = (f.land, f.land_size, f.fresh_dist, f.coast, f.off, f.zones);
         true
     }
@@ -279,7 +287,7 @@ impl World {
         let mut world = World {
             w, h, biome,
             elev: el.iter().map(|e| if *e > 0.0 { 100.0 + (e * 155.0).min(155.0) } else { 100.0 + (e * 160.0).max(-100.0) } as u8).collect(),
-            temp: vec![0.0; n], lode: vec![0; n], ore: vec![0.0; n], off: land_dist.clone(), zones: vec![],
+            temp: vec![0.0; n], shift: 0.0, wild: vec![], lode: vec![0; n], ore: vec![0.0; n], off: land_dist.clone(), zones: vec![],
             soil: vec![0.0; n], soil_max: vec![0.0; n], food: vec![0.0; n],
             wood: vec![0.0; n], wood_max: vec![0.0; n], stone: vec![0.0; n],
             wear: vec![0.0; n], owner: vec![NO_OWNER; n], building: vec![NO_BUILDING; n], land: vec![0; n], land_size: vec![],
@@ -358,6 +366,7 @@ impl World {
         world.land_size = vec![0; *world.land.iter().max().unwrap() as usize + 1];
         for l in &world.land { world.land_size[*l as usize] += 1; }
         world.zones = (1..OFFSHORE.len()).map(|l| world.label(l as u8)).collect();
+        world.wild = crate::nature::homelands(&world, cfg.seed);
         world
     }
 
@@ -404,7 +413,7 @@ impl World {
             self.wear[i] *= if self.wear[i] >= ROAD { 0.992 } else { 0.97 };
             if self.wear[i] < 0.02 { self.wear[i] = 0.0; }
             if self.biome[i].is_water() { continue; }
-            let g = crate::season_growth(tick, self.temp[i]) * drought(i);
+            let g = crate::season_growth(tick, self.mild(i)) * drought(i);
             let fm = self.food_max(i);
             self.food[i] = (self.food[i] + fm * 0.09 * g).min(fm);
             let wm = self.wood_max[i];

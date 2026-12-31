@@ -25,6 +25,12 @@ pub const GOLD: usize = 10;
 pub const POTS: usize = 11;
 pub const FURS: usize = 12;
 pub const SPICES: usize = 13;
+pub const SOUNDS: usize = 4;
+/// Customs: how open to strangers and novelty, how warlike, how careful to lay up stores.
+pub const CUSTOMS: usize = 3;
+pub const OPEN: usize = 0;
+pub const VALOUR: usize = 1;
+pub const THRIFT: usize = 2;
 pub const ORES: [usize; 4] = [IRON, COPPER, TIN, GOLD];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -41,7 +47,7 @@ pub const WORK: [Action; 11] = [Action::Forage, Action::Farm, Action::Herd, Acti
 #[repr(u8)]
 pub enum Factor {
     #[default]
-    Base, Hunger, Fatigue, Loneliness, Doubt, Demand, Skill, Crowding, Habit, Whim,
+    Base, Hunger, Fatigue, Loneliness, Doubt, Demand, Skill, Crowding, Habit, Whim, Taboo,
 }
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
@@ -94,15 +100,23 @@ pub struct Agent {
     pub faith: f32,
     pub health: f32,
     pub sick: f32,
-    pub immune_until: u32,
     pub pouch: f32,
     pub wealth: f32,
     pub tool: f32,
     pub tool_grade: f32,
     /// Grade of the weapon carried, 0 without one.
     pub weapon: f32,
-    /// Know-how: furnaces and boats.
-    pub ways: [crate::craft::Way; 2],
+    /// Know-how: furnaces, boats and keeping records.
+    pub ways: [crate::craft::Way; crate::craft::CRAFTS],
+    /// How someone speaks and what they hold proper; learnt from others, never quite exactly.
+    pub speech: [f32; SOUNDS],
+    pub custom: [f32; CUSTOMS],
+    pub creed: u16,
+    pub zeal: f32,
+    /// Strains survived, one bit each, the strain suffered now, and inborn resistance.
+    pub immune: u64,
+    pub strain: u8,
+    pub resist: f32,
     pub bold: f32,
     pub sociable: f32,
     pub skill: [f32; ACTIONS],
@@ -217,7 +231,30 @@ pub struct Settlement {
     /// Average grade of the tools and weapons in store.
     pub grade: [f32; 2],
     /// The best ways of working among the living, boat level, and what has been achieved here.
-    pub best: [crate::craft::Way; 2],
+    pub best: [crate::craft::Way; crate::craft::CRAFTS],
+    /// Ways written down, and how much writing can hold here, 0..1.
+    pub archive: [crate::craft::Way; 2],
+    pub record: f32,
+    /// How plentiful each of [`ORES`] is within reach, 0..1, and whether another shore is near.
+    pub rich: [f32; 4],
+    pub shores: bool,
+    /// Food and calm to spare for trying things out, 0..1.
+    pub slack: f32,
+    /// What people here have in common.
+    pub speech: [f32; SOUNDS],
+    pub custom: [f32; CUSTOMS],
+    pub tongue: u16,
+    pub creed: u16,
+    pub devout: f32,
+    /// The person others imitate this year.
+    pub star: Id,
+    /// How far each plant and animal has been bred to use, 0..1.
+    pub seeds: [f32; crate::nature::SPECIES],
+    /// Diseases that circulate here, one bit each, and the one raging now.
+    pub germs: u64,
+    pub strain: u8,
+    /// Bad seasons in a row.
+    pub plight: f32,
     pub boat: u8,
     pub marks: u16,
     /// Fuel missing against the cold, 0..1.
@@ -247,7 +284,11 @@ pub struct Settlement {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[repr(u8)]
-pub enum GroupKind { Settlers, Migrants, Caravan, Army }
+pub enum GroupKind { Settlers, Migrants, Caravan, Army, Merchant }
+impl GroupKind {
+    /// Travellers who still belong to the settlement they left.
+    pub fn returns(self) -> bool { matches!(self, GroupKind::Caravan | GroupKind::Army | GroupKind::Merchant) }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Group {
@@ -273,7 +314,41 @@ pub struct Group {
     pub defenders: u32,
     pub fallen: u32,
     pub cause: Option<EventId>,
+    /// Seeds, herds and germs that travel along.
+    pub seeds: [f32; crate::nature::SPECIES],
+    pub germs: u64,
+    /// A merchant's capital, stops made and the day of setting out.
+    pub purse: f32,
+    pub stops: u8,
+    pub since: u32,
 }
+
+/// A language, recognised once its speakers have drifted away from everyone else.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Tongue { pub name: String, pub speech: [f32; SOUNDS], pub parent: u16, pub since: u32, pub town: u16, pub hue: u16, pub speakers: u32, pub peak: u32, pub alive: bool }
+
+/// A faith. Tenets change only when someone breaks away.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Creed {
+    pub name: String,
+    pub founder: String,
+    pub parent: u16,
+    pub since: u32,
+    /// Holy town.
+    pub seat: u16,
+    pub hue: u16,
+    /// How much it asks of believers, and how eagerly they win others over.
+    pub strict: f32,
+    pub mission: f32,
+    /// Work it forbids, `Idle` for none.
+    pub taboo: Action,
+    pub believers: u32,
+    pub peak: u32,
+    pub alive: bool,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Strain { pub virulence: f32, pub spread: f32, pub since: u32, pub town: u16, pub dead: u32, pub alive: bool }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Nation {
@@ -306,14 +381,15 @@ pub enum What {
     WarDeclared, ArmyMarched, BattleWon, BattleLost, Captured, Peace, DroughtBegan, DroughtEnded, FamineBegan, FamineEnded,
     PlagueBegan, PlagueEnded, TradeOpened, Relief, RulerDied, RulerCrowned, Built, Milestone,
     ArtBorn, ArtSpread, ArtLost, ArtGone, ShipLost, Landfall,
+    TongueBorn, TongueGone, CreedBorn, Schism, CreedTaken, CreedGone, Contact, Tamed, SeedsCame, ClimateTurn, Exodus, ArchiveLost,
 }
 
 impl What {
     /// 2 = shapes the world, 1 = notable, 0 = everyday.
     pub fn weight(self) -> u8 {
         match self {
-            What::ArmyMarched | What::FamilyMoved | What::DroughtEnded | What::Relief | What::Built | What::TradeOpened | What::ArtSpread | What::ArtLost => 0,
-            What::NationFounded | What::NationFell | What::WarDeclared | What::Captured | What::Peace | What::Seceded | What::WorldBegan | What::ArtBorn | What::ArtGone | What::Landfall => 2,
+            What::ArmyMarched | What::FamilyMoved | What::DroughtEnded | What::Relief | What::Built | What::TradeOpened | What::ArtSpread | What::ArtLost | What::CreedTaken | What::SeedsCame => 0,
+            What::NationFounded | What::NationFell | What::WarDeclared | What::Captured | What::Peace | What::Seceded | What::WorldBegan | What::ArtBorn | What::ArtGone | What::Landfall | What::CreedBorn | What::Contact | What::Tamed | What::ClimateTurn => 2,
             _ => 1,
         }
     }
@@ -338,4 +414,4 @@ pub struct Event {
 pub struct Sample { pub tick: u32, pub people: u32, pub settlements: u16, pub nations: u16, pub food: f32, pub welfare: f32, pub wars: u16, pub sick: u16, pub armed: u16 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub struct Totals { pub born: u32, pub age: u32, pub hunger: u32, pub plague: u32, pub war: u32, pub caravans: u32, pub cold: u32, pub sea: u32, pub lost: u32 }
+pub struct Totals { pub born: u32, pub age: u32, pub hunger: u32, pub plague: u32, pub war: u32, pub caravans: u32, pub cold: u32, pub sea: u32, pub lost: u32, pub ventures: u32, pub converts: u32, pub trials: u32 }

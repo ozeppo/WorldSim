@@ -38,9 +38,9 @@ impl Sim {
         let near = self.settlements[s].near.clone();
         for (o, _) in &near {
             let (x, y) = (self.settlements[s].nation, self.settlements[*o as usize].nation);
-            let drift = if x != NONE16 && x == y { (40.0 - self.bond(id, *o)) * 0.04 } else {
+            let drift = if x != NONE16 && x == y { (28.0 + 24.0 * self.affinity(s, *o as usize) - self.bond(id, *o)) * 0.04 } else {
                 let contested = self.bonds.get(&Self::bond_key(id, *o)).map_or(0.0, |b| b.contested);
-                -self.bond(id, *o) * 0.012 - (contested * 0.02).min(1.4)
+                -self.bond(id, *o) * 0.012 - (contested * 0.02).min(1.4) + (self.affinity(s, *o as usize) - 0.70) * 1.5
             };
             self.sway(id, *o, drift);
         }
@@ -52,7 +52,7 @@ impl Sim {
                 return;
             }
             let offer = near.iter().filter(|(o, d)| self.settlements[*o as usize].nation != NONE16 && *d < 48)
-                .map(|(o, d)| (self.bond(id, *o) - *d as f32 * 0.3 + self.settlements[*o as usize].welfare * 0.2, *o)).max_by(|a, b| a.0.total_cmp(&b.0));
+                .map(|(o, d)| (self.bond(id, *o) - *d as f32 * 0.3 + self.settlements[*o as usize].welfare * 0.2 + (self.affinity(s, *o as usize) - 0.6) * 30.0, *o)).max_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((v, o)) = offer {
                 if v > 26.0 && heads < 45 && self.settlements[s].unrest < 40.0 && self.rng.chance(0.2) {
                     let n = self.settlements[o as usize].nation;
@@ -67,9 +67,11 @@ impl Sim {
         if capital == id { return; }
         let d = self.world.dist(tile as usize, self.settlements[capital as usize].tile as usize);
         let conquered = town.old_nation != NONE16 && town.old_nation != n;
+        // A town that speaks and prays differently from the capital feels ruled by strangers.
+        let alien = (0.55 - self.affinity(s, capital as usize)).max(0.0) * 6.0;
         // Distance, sheer size and memories of the old flag strain a realm.
         let size = self.towns_of(n).count() as f32;
-        self.settlements[s].unrest += ((d - 30.0).max(0.0) * 0.10).min(5.0) + ((size - 9.0).max(0.0) * 0.22).min(3.0) + if conquered { 5.5 } else { 0.0 };
+        self.settlements[s].unrest += ((d - 30.0).max(0.0) * 0.10).min(5.0) + ((size - 9.0).max(0.0) * 0.22).min(3.0) + if conquered { 5.5 } else { 0.0 } + alien;
         if conquered && self.rng.chance(0.015) { self.settlements[s].old_nation = NONE16; }
         if self.settlements[s].unrest >= 80.0 && heads >= 20 && self.rng.chance(0.12) {
             let old = self.settlements[s].old_nation;
@@ -183,7 +185,7 @@ impl Sim {
                 if b.truce_until > t { continue; }
                 let theirs = if other.nation == NONE16 { other.adults as f32 } else { self.strength(other.nation) };
                 let greed = (town.price[FOOD] - 1.3).clamp(0.0, 3.0) * 11.0 + if other.stock[FOOD] > town.stock[FOOD] { 7.0 } else { 0.0 };
-                let score = greed - b.value * 0.55 + b.contested.min(60.0) * 0.45 + bold * 24.0 + ((mine / theirs.max(1.0)).min(2.5) - 1.0) * 14.0 - b.trade.min(12.0) * 2.4 - d as f32 * 0.25;
+                let score = greed - b.value * 0.55 + b.contested.min(60.0) * 0.45 + (bold * 0.6 + town.custom[VALOUR] * 0.4) * 24.0 + ((mine / theirs.max(1.0)).min(2.5) - 1.0) * 14.0 - b.trade.min(12.0) * 2.4 - d as f32 * 0.25;
                 if score > best.map_or(44.0, |b| b.0) {
                     let hunger = town.famine.or(town.drought).or(b.last);
                     best = Some((score, town.id, o, hunger));
@@ -214,7 +216,7 @@ impl Sim {
     fn march(&mut self, n: u16, from: usize, to: u16, cause: Option<EventId>) -> bool {
         let town = &self.settlements[from];
         if town.famine.is_some() && town.stock[FOOD] < 5.0 || town.plague.is_some() { return false; }
-        let want = (town.adults as f32 * 0.34) as usize;
+        let want = (town.adults as f32 * (0.26 + 0.16 * town.custom[VALOUR])) as usize;
         if want < 6 { return false; }
         let men = self.free_adults(from, want, |a| a.bold * 1.5 + a.health / 100.0 + if a.female { 0.0 } else { 0.7 });
         if men.len() < 6 { return false; }
@@ -340,6 +342,12 @@ impl Sim {
                 self.groups[g].cargo[k] += loot;
             }
             self.settlements[to].nation = mine;
+            // Clay tablets and scrolls rarely survive a sack.
+            if self.settlements[to].archive.iter().any(|w| w.score > 0.0) && self.rng.chance(0.4) {
+                self.settlements[to].archive = Default::default();
+                self.settlements[to].record *= 0.5;
+                self.log(What::ArchiveLost, Some(e), tile, |x| x.s = to as u16);
+            }
             if self.settlements[to].old_nation == NONE16 { self.settlements[to].old_nation = foe; }
             if self.settlements[to].old_nation == mine { self.settlements[to].old_nation = NONE16; }
             self.settlements[to].unrest = 40.0;

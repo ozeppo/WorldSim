@@ -16,22 +16,29 @@ export function doing(a: any): string {
   if (a.group) {
     const g = a.group, to = g.to?.name;
     if (g.fighting) return `Walczy pod osadą ${to}`;
-    return [`Szuka miejsca na nową osadę`, `Przeprowadza się do osady ${to}`, g.returning ? `Wraca z karawaną do osady ${g.from?.name}` : `Wiezie towary do osady ${to}`, g.returning ? 'Wraca z wyprawy wojennej' : `Maszeruje na osadę ${to}`][g.kind];
+    return [`Szuka miejsca na nową osadę`, `Przeprowadza się do osady ${to}`, g.returning ? `Wraca z karawaną do osady ${g.from?.name}` : `Wiezie towary do osady ${to}`, g.returning ? 'Wraca z wyprawy wojennej' : `Maszeruje na osadę ${to}`, g.returning ? `Wraca z zarobkiem do osady ${g.from?.name}` : `Jako kupiec wiezie towary do osady ${to}`][g.kind];
   }
   if (a.stage === 3) return `Niesie do magazynu: ${CARRY[a.good]}`;
   return DOING[a.action][0];
 }
-export const FACTORS = ['Codzienność', 'Głód', 'Zmęczenie', 'Potrzeba towarzystwa', 'Wątpliwości', 'Zapotrzebowanie osady', 'Umiejętności', 'Inni już to robią', 'Przyzwyczajenie', 'Nastrój'];
+export const FACTORS = ['Codzienność', 'Głód', 'Zmęczenie', 'Potrzeba towarzystwa', 'Wątpliwości', 'Zapotrzebowanie osady', 'Umiejętności', 'Inni już to robią', 'Przyzwyczajenie', 'Nastrój', 'Zakaz wiary'];
 export const WHY = ['brakuje dachu nad głową', 'żywność jest droga', 'kamień jest drogi', 'rudy są drogie', 'narzędzia są drogie', 'ludzie potrzebują wiary', 'morze otwiera handel', 'trzeba się bronić'];
 
 /** Names given to results after the fact; the simulation itself knows only numbers. */
-export const ARTS = ['ceramika', 'wytop miedzi', 'brąz', 'żelazo', 'stal', 'żagle', 'żegluga pełnomorska'];
-export const ART_ART = ['pot', 'ingot', 'ingot', 'ingot', 'ingot', 'boat', 'boat'];
-export const ART_TINT: ([string, string] | null)[] = [null, ['#d9774a', '#a8522f'], ['#d8a53f', '#a57726'], ['#8d8f9c', '#666875'], ['#c9d6e2', '#93a3b3'], null, null];
+export const ARTS = ['ceramika', 'wytop miedzi', 'brąz', 'żelazo', 'stal', 'żagle', 'żegluga pełnomorska', 'pismo'];
+export const ART_ART = ['pot', 'ingot', 'ingot', 'ingot', 'ingot', 'boat', 'boat', 'tablet'];
+export const ART_TINT: ([string, string] | null)[] = [null, ['#d9774a', '#a8522f'], ['#d8a53f', '#a57726'], ['#8d8f9c', '#666875'], ['#c9d6e2', '#93a3b3'], null, null, null];
 const BORN = [(s: string) => `W osadzie ${s} wypalają pierwsze na świecie dobre garnki`, (s: string) => `W piecu osady ${s} pierwszy raz na świecie topi się miedź`, (s: string) => `W osadzie ${s} powstaje pierwszy na świecie brąz`,
-  (s: string) => `W osadzie ${s} powstaje pierwsze na świecie żelazo`, (s: string) => `W osadzie ${s} powstaje pierwsza na świecie stal`, (s: string) => `Łodzie osady ${s} jako pierwsze na świecie łapią wiatr w żagle`, (s: string) => `Łodzie osady ${s} jako pierwsze na świecie wypływają na pełne morze`];
+  (s: string) => `W osadzie ${s} powstaje pierwsze na świecie żelazo`, (s: string) => `W osadzie ${s} powstaje pierwsza na świecie stal`, (s: string) => `Łodzie osady ${s} jako pierwsze na świecie łapią wiatr w żagle`, (s: string) => `Łodzie osady ${s} jako pierwsze na świecie wypływają na pełne morze`, (s: string) => `W osadzie ${s} powstaje pierwsze na świecie pismo, które da się odczytać po latach`];
+/** Bred species, in the order of the simulation. */
+export const BREEDS = ['pszenica', 'ryż', 'kukurydza', 'ziemniaki', 'proso', 'bydło', 'owce', 'konie', 'wielbłądy', 'renifery'];
+const BRED = ['Pszenica daje', 'Ryż daje', 'Kukurydza daje', 'Ziemniaki dają', 'Proso daje', 'Bydło daje', 'Owce dają', 'Konie dają', 'Wielbłądy dają', 'Renifery dają'];
+const BREED_ART = (k: number) => k < 5 ? 'field_ripe' : 'pasture';
+export const TABOO: Record<number, string> = { 5: 'hodowli zwierząt', 8: 'kopania rud', 9: 'pracy przy piecu', 15: 'łowienia ryb', 17: 'polowań i zbiorów w dziczy' };
+export const CUSTOMS = ['Otwartość na obcych', 'Wojowniczość', 'Zapobiegliwość'];
+export const keeps = (v: number) => v < 15 ? 'to raczej karby i kreski niż pismo' : v < 45 ? 'zachowuje najprostsze zapiski' : 'pozwala zapisać, jak się coś robi';
 /** What a furnace this hot is good for. */
-export const furnace = (h: number) => h < 700 ? 'daje kruche garnki' : h < 1085 ? 'daje dobre garnki, za zimny na metale' : h < 1210 ? 'topi miedź' : 'daje żelazo';
+export const furnace = (h: number) => h < 700 ? 'daje kruche garnki' : h < 1085 ? 'daje dobre garnki, za zimny na metale' : 'jest dość gorący na metale';
 export const reach = (off: number) => off <= 1 ? 'trzymają się brzegu' : `odpływają do ${off} pól od brzegu`;
 
 export const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -72,9 +79,9 @@ export function event(e: any): { tone: 'good' | 'bad' | 'war' | 'plain'; art: st
     DroughtEnded: () => ['good', 'birch', 'Wracają deszcze, susza się kończy'],
     FamineBegan: () => ['bad', 'hungry', `W osadzie ${s} zaczyna się głód`],
     FamineEnded: () => ['good', 'sack', `Koniec głodu w osadzie ${s}${v ? `, zmarło ${people(v)}` : ''}`],
-    PlagueBegan: () => ['bad', 'ill', `W osadzie ${s} wybucha zaraza`],
+    PlagueBegan: () => ['bad', 'ill', e.s2 ? `Zaraza dociera do osady ${s} z osady ${s2}` : `W osadzie ${s} wybucha zaraza`],
     PlagueEnded: () => ['good', 'elder', `Zaraza opuszcza osadę ${s}${v ? `, zmarło ${people(v)}` : ', nikt nie zmarł'}`],
-    TradeOpened: () => ['good', 'cart', `Pierwsza karawana z osady ${s} dociera do osady ${s2}`],
+    TradeOpened: () => ['good', 'cart', `Osady ${s} i ${s2} zaczynają handlować`],
     Relief: () => ['good', 'sack', `Osada ${s} wysyła żywność głodującej osadzie ${s2}`],
     RulerDied: () => ['plain', 'elder', `Umiera głowa narodu ${n} po ${plural(v, 'roku', 'latach', 'latach')} rządów`],
     RulerCrowned: () => ['plain', 'capital', v ? `W narodzie ${n} władzę dziedziczy ${who}` : `W narodzie ${n} władzę przejmuje nowy ród. Na czele: ${who}`],
@@ -85,6 +92,18 @@ export function event(e: any): { tone: 'good' | 'bad' | 'war' | 'plain'; art: st
     ArtGone: () => ['bad', 'ruin', `Świat zapomina umiejętność: ${ARTS[v]}. Ostatnia znała ją osada ${s}`],
     Landfall: () => ['good', 'boat', `Ludzie z osady ${s2} docierają na bezludny ląd i zakładają osadę ${s}`],
     ShipLost: () => ['bad', 'boat', `Łódź z osady ${s} ginie na morzu, tonie ${people(v)}`],
+    TongueBorn: () => ['plain', 'elder', `Mowa osady ${s} oddala się od reszty tak bardzo, że to już osobny język: ${who}`],
+    TongueGone: () => ['bad', 'ruin', `Milknie język ${who}. Ostatnia mówiła nim osada ${s}`],
+    CreedBorn: () => ['plain', 'shrine', `W osadzie ${s} rodzi się nowa wiara: ${who}`],
+    Schism: () => ['war', 'shrine', `Rozłam w wierze: osada ${s} idzie za nowym odłamem, ${who}`],
+    CreedTaken: () => ['plain', 'shrine', `Większość w osadzie ${s} wyznaje teraz ${who}`],
+    CreedGone: () => ['bad', 'ruin', `Umiera ostatni wyznawca. Wiara ${who} przechodzi do historii`],
+    Contact: () => ['good', 'boat', `Dwa lądy spotykają się po raz pierwszy: ludzie z osady ${s} stają w osadzie ${s2}`],
+    Tamed: () => ['good', BREED_ART(v), `${BRED[v]} pierwszą na świecie dobrą hodowlaną odmianę w osadzie ${s}`],
+    SeedsCame: () => ['good', BREED_ART(v), `Do osady ${s} trafia nowy gatunek z osady ${s2}: ${BREEDS[v]}`],
+    ClimateTurn: () => [v < 0 ? 'bad' : 'plain', v < 0 ? 'pine' : 'cactus', v < 0 ? 'Klimat zaczyna się ochładzać. Zimy będą coraz dłuższe' : 'Klimat zaczyna się ocieplać'],
+    Exodus: () => ['bad', 'cart', `Cała osada ${s} (${people(v)}) porzuca domy i szuka lepszej ziemi`],
+    ArchiveLost: () => ['bad', 'tablet', `W zdobytej osadzie ${s} przepadają zapiski`],
     Milestone: () => ['good', 'house3', `Osada ${s} liczy już ${people(v)}`],
   };
   const [tone, art, html] = E[e.what]?.() ?? ['plain', 'banner', esc(e.what)];
@@ -92,7 +111,7 @@ export function event(e: any): { tone: 'good' | 'bad' | 'war' | 'plain'; art: st
 }
 const SHORT: Record<string, string> = {
   DroughtBegan: 'susza', FamineBegan: 'głód', PlagueBegan: 'zaraza', WarDeclared: 'wojna', BattleWon: 'przegrana obrona', BattleLost: 'odparty atak', Captured: 'podbój', Seceded: 'secesja', SettlersLeft: 'wyprawa osadników',
-  RulerDied: 'śmierć władcy', RulerCrowned: 'zmiana dynastii', PlagueEnded: 'niedawna zaraza', Founded: 'założenie osady', WorldBegan: 'początek świata',
+  RulerDied: 'śmierć władcy', RulerCrowned: 'zmiana dynastii', PlagueEnded: 'niedawna zaraza', Founded: 'założenie osady', ClimateTurn: 'zmiana klimatu', Exodus: 'wielka wędrówka', Contact: 'spotkanie lądów', Schism: 'rozłam w wierze', WorldBegan: 'początek świata',
 };
 export const cause = (e: any) => e ? `${SHORT[e.what] ?? 'wcześniejsze zdarzenie'}${e.s && e.what !== 'WorldBegan' ? ` (${esc(e.s.name)})` : ''}` : '';
 

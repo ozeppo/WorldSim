@@ -2,7 +2,7 @@
 //! Text is left to the viewer; everything here is ids, names, numbers and codes.
 
 use crate::model::*;
-use crate::world::{NO_BUILDING, NO_OWNER, PATH, ROAD};
+use crate::world::{Biome, NO_BUILDING, NO_OWNER, PATH, ROAD};
 use crate::Sim;
 use serde_json::{json, Value};
 
@@ -18,7 +18,8 @@ impl Sim {
 
     /// Two RGBA layers per tile. Layer one: biome, height, tree cover, road.
     /// Layer two: owner code, nation code, soil, drought.
-    /// `show` picks the third byte of layer two: 0 soil, 1 climate, 2 furnaces, 3 boats, 4 what lies in the ground.
+    /// `show` picks the third byte of layer two: 0 soil, 1 climate, 2 furnaces, 3 boats, 4 what lies in the ground,
+    /// 5 languages, 6 faiths (both 1 + hue/360*250, 0 = none), 7 diseases known.
     pub fn draw_tiles(&self, show: u32, a: &mut Vec<u8>, b: &mut Vec<u8>) {
         let w = &self.world;
         let n = w.biome.len();
@@ -33,14 +34,27 @@ impl Sim {
         for i in 0..n {
             let trees = if w.wood_max[i] > 0.0 { (w.wood[i] / 48.0 * 255.0).min(255.0) as u8 } else { 0 };
             let road = if w.wear[i] >= ROAD { 255 } else if w.wear[i] >= PATH { 150 } else { (w.wear[i] * 6.0) as u8 };
-            a.extend([w.biome[i] as u8, w.elev[i], trees, road]);
+            // Snow line and tundra follow the climate of the day.
+            let warm = w.mild(i);
+            let look = match w.biome[i] {
+                b if w.shift == 0.0 || b.is_water() || b.is_rocky() || b == Biome::River => b,
+                Biome::Snow if warm > 0.10 => Biome::Tundra,
+                Biome::Tundra if warm > 0.22 => Biome::Steppe,
+                _ if warm < 0.10 => Biome::Snow,
+                _ if warm < 0.22 => Biome::Tundra,
+                b => b,
+            };
+            a.extend([look as u8, w.elev[i], trees, road]);
             let (o, nat) = if w.owner[i] == NO_OWNER { (0, 0) } else { codes[w.owner[i] as usize] };
             let dry = if self.droughts.is_empty() { 0 } else { ((1.0 - self.growth_at(i)) * 255.0) as u8 };
             let town = self.settlements.get(w.owner[i] as usize);
             let third = match show {
-                1 => (w.temp[i] * 200.0).clamp(0.0, 255.0),
+                1 => (w.mild(i) * 200.0).clamp(0.0, 255.0),
                 2 => town.filter(|t| t.best[0].score > 0.0).map_or(0.0, |t| ((crate::craft::heat(&t.best[0].p) - 520.0) / 860.0 * 200.0).clamp(1.0, 200.0)),
                 3 => town.filter(|t| t.boat > 0).map_or(0.0, |t| (t.boat as f32 * 25.0).min(200.0)),
+                5 => town.and_then(|t| self.tongues.get(t.tongue as usize)).map_or(0.0, |t| 1.0 + t.hue as f32 / 360.0 * 250.0),
+                6 => town.and_then(|t| self.creeds.get(t.creed as usize)).map_or(0.0, |t| 1.0 + t.hue as f32 / 360.0 * 250.0),
+                7 => town.map_or(0.0, |t| if t.plague.is_some() { 255.0 } else { 1.0 + (t.germs.count_ones() as f32 * 14.0).min(200.0) }),
                 4 => if w.ore[i] > 1.0 { w.lode[i] as f32 } else { 0.0 },
                 _ => w.soil[i] * 200.0,
             };
@@ -102,6 +116,12 @@ impl Sim {
             "droughts": self.droughts.len(), "last_event": self.next_event,
             "totals": self.totals,
             "arts": self.firsts.iter().map(|(m, t, s)| json!({"mark": m, "tick": t, "town": self.town_ref(*s), "held": self.settlements.iter().filter(|x| x.alive && x.marks >> m & 1 == 1).count()})).collect::<Vec<_>>(),
+            "climate": {"shift": r1(self.world.shift * 40.0), "to": r1(self.turn_to * 40.0)},
+            "tamed": self.tamed.iter().map(|(k, t, s)| json!({"kind": k, "tick": t, "town": self.town_ref(*s), "held": self.settlements.iter().filter(|x| x.alive && x.seeds[*k as usize] >= 0.5).count()})).collect::<Vec<_>>(),
+            "tongues": self.tongues.iter().enumerate().filter(|t| t.1.alive).map(|(k, t)| json!({"id": k, "name": t.name, "hue": t.hue, "n": t.speakers, "since": t.since, "from": self.tongue_ref(t.parent)})).collect::<Vec<_>>(),
+            "creeds": self.creeds.iter().enumerate().filter(|t| t.1.alive && t.1.believers > 0).map(|(k, t)| json!({"id": k, "name": t.name, "hue": t.hue, "n": t.believers, "since": t.since, "from": self.creed_ref(t.parent),
+                "founder": t.founder, "seat": self.town_ref(t.seat), "strict": r1(t.strict * 10.0), "mission": r1(t.mission * 10.0), "taboo": t.taboo as u8})).collect::<Vec<_>>(),
+            "strains": self.strains.iter().filter(|x| x.alive).count(), "contacts": self.contacts.len(),
             "settlements": self.settlements.iter().filter(|s| s.alive).map(|s| {
                 let (x, y) = self.world.xy(s.tile as usize);
                 let capital = self.nations.get(s.nation as usize).is_some_and(|n| n.capital == s.id);
@@ -116,15 +136,18 @@ impl Sim {
     }
 
     /// Furnace heat and boat qualities behind someone's way of working; null when unknown.
-    fn json_ways(w: &[crate::craft::Way; 2]) -> Value {
+    fn json_ways(w: &[crate::craft::Way; crate::craft::CRAFTS]) -> Value {
         let b = crate::craft::sail(&w[1].p);
         let pct = |p: &[f32; 4]| p.map(|v| (v * 100.0).round());
         json!([
             if w[0].score > 0.0 { json!({"p": pct(&w[0].p), "heat": crate::craft::heat(&w[0].p).round()}) } else { Value::Null },
             if w[1].score > 0.0 { json!({"p": pct(&w[1].p), "safe": (b.safe * 100.0).round(), "speed": r1(b.speed), "off": crate::world::OFFSHORE[crate::craft::boat_level(&b) as usize]}) } else { Value::Null },
+            if w[2].score > 0.0 { json!({"p": pct(&w[2].p), "keeps": (crate::craft::fidelity(&w[2].p) * 100.0).round()}) } else { Value::Null },
         ])
     }
 
+    fn tongue_ref(&self, k: u16) -> Value { self.tongues.get(k as usize).map_or(Value::Null, |t| json!({"id": k, "name": t.name, "hue": t.hue})) }
+    fn creed_ref(&self, k: u16) -> Value { self.creeds.get(k as usize).map_or(Value::Null, |t| json!({"id": k, "name": t.name, "hue": t.hue, "taboo": t.taboo as u8})) }
     fn town_ref(&self, s: u16) -> Value { self.settlements.get(s as usize).map_or(Value::Null, |x| json!({"id": s, "name": x.name, "alive": x.alive})) }
     fn nation_ref(&self, n: u16) -> Value { self.nations.get(n as usize).map_or(Value::Null, |x| json!({"id": n, "name": x.name, "hue": x.hue, "alive": x.alive})) }
     fn person_ref(&self, id: Id) -> Value { self.agent(id).map_or(Value::Null, |a| json!({"id": id, "name": self.full_name(a), "age": a.age(self.tick) as u32})) }
@@ -136,11 +159,13 @@ impl Sim {
         json!({
             "id": id, "name": self.full_name(a), "age": a.age(t) as u32, "female": a.female, "x": a.fx, "y": a.fy,
             "settlement": self.town_ref(a.settlement), "nation": self.nation_ref(self.nation_of(a.settlement)),
-            "group": group.map(|g| json!({"kind": g.kind as u8, "to": self.town_ref(g.to), "from": self.town_ref(g.from), "returning": g.returning, "fighting": g.fighting > 0})),
+            "group": group.map(|g| json!({"kind": g.kind as u8, "purse": g.purse.round(), "stops": g.stops, "to": self.town_ref(g.to), "from": self.town_ref(g.from), "returning": g.returning, "fighting": g.fighting > 0})),
             "ruler": self.nations.iter().find(|n| n.alive && n.ruler == id).map(|n| self.nation_ref(n.id)),
             "leader": self.settlements.get(a.settlement as usize).is_some_and(|s| s.leader == id),
             "needs": {"hunger": a.hunger.round(), "energy": a.energy.round(), "social": a.social.round(), "faith": a.faith.round(), "health": a.health.round()},
             "sick": a.sick > 0.0, "home": a.home != NO_BUILDING, "wealth": a.wealth.round(), "pouch": r1(a.pouch), "tool": a.tool > 0.0, "weapon": a.weapon > 0.0, "ways": Self::json_ways(&a.ways),
+            "speech": self.settlements.get(a.settlement as usize).map(|t| self.tongue_ref(t.tongue)), "creed": self.creed_ref(a.creed), "zeal": (a.zeal * 100.0).round(),
+            "custom": a.custom.map(|v| r1(v * 10.0)), "immune": a.immune.count_ones(), "resist": (a.resist * 100.0).round(),
             "bold": r1(a.bold * 10.0), "sociable": r1(a.sociable * 10.0),
             "action": a.task.action as u8, "stage": a.task.stage as u8, "cargo": r1(a.task.cargo), "good": a.task.good,
             "reason": {"score": r1(a.reason.score), "factors": a.reason.factors.iter().filter(|f| f.1.abs() > 0.5).map(|f| json!([f.0 as u8, r1(f.1)])).collect::<Vec<_>>(),
@@ -175,11 +200,14 @@ impl Sim {
             "famine": x.famine, "plague": x.plague, "drought": x.drought,
             "goods": (0..GOODS).map(|g| json!([r1(x.stock[g]), r1(x.target[g]), (x.price[g] * 100.0).round() / 100.0])).collect::<Vec<_>>(),
             "work": WORK.iter().map(|w| json!([*w as u8, x.workers[*w as usize], x.slots[*w as usize], (x.wage[*w as usize] * 100.0).round() / 100.0])).collect::<Vec<_>>(),
-            "ways": Self::json_ways(&x.best), "boat": x.boat, "marks": x.marks, "warmth": r1(self.world.temp[x.tile as usize] * 40.0 - 8.0), "freezing": x.freezing > 0.05, "lodes": x.lodes,
+            "ways": Self::json_ways(&x.best), "boat": x.boat, "marks": x.marks, "warmth": r1(self.world.mild(x.tile as usize) * 40.0 - 8.0), "freezing": x.freezing > 0.05, "lodes": x.lodes,
+            "tongue": self.tongue_ref(x.tongue), "creed": self.creed_ref(x.creed), "devout": (x.devout * 100.0).round(), "custom": x.custom.map(|v| r1(v * 10.0)),
+            "seeds": x.seeds.map(|v| (v * 100.0).round()), "germs": x.germs.count_ones(), "record": (x.record * 100.0).round(), "slack": (x.slack * 100.0).round(),
+            "archive": x.archive.map(|w| w.score > 0.0),
             "buildings": count, "sites": sites, "history": x.history,
             "plans": x.plans.iter().map(|p| json!([p.kind as u8, p.score.round(), p.why as u8])).collect::<Vec<_>>(),
             "near": x.near.iter().filter(|n| self.settlements[n.0 as usize].alive).map(|(o, d)| { let b = self.bonds.get(&Self::bond_key(s as u16, *o)).cloned().unwrap_or_default();
-                json!({"town": self.town_ref(*o), "nation": self.nation_ref(self.nation_of(*o)), "dist": d, "bond": b.value.round(), "trade": r1(b.trade), "war": self.at_war(x.nation, self.nation_of(*o))}) }).collect::<Vec<_>>(),
+                json!({"town": self.town_ref(*o), "nation": self.nation_ref(self.nation_of(*o)), "dist": d, "bond": b.value.round(), "alike": (self.affinity(s, *o as usize) * 100.0).round(), "trade": r1(b.trade), "war": self.at_war(x.nation, self.nation_of(*o))}) }).collect::<Vec<_>>(),
         })
     }
 

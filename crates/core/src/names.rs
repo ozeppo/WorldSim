@@ -12,6 +12,11 @@ const S2: [&str; 20] = ["ban", "bay", "dor", "dun", "fell", "ford", "gate", "hal
 const N1: [&str; 20] = ["Aur", "Bel", "Cor", "Dra", "Esk", "Fal", "Gar", "Hel", "Ist", "Kar", "Lor", "Mar", "Nor", "Or", "Pel", "Ros", "Sar", "Tyr", "Val", "Zem"];
 const N2: [&str; 12] = ["ane", "onia", "enth", "ovar", "aris", "andor", "ess", "uria", "ora", "avin", "eth", "alia"];
 
+const T1: [&str; 20] = ["Ash", "Bri", "Che", "Dru", "Eshi", "Fara", "Ghe", "Hai", "Ixi", "Jele", "Kho", "Lami", "Mbe", "Nuri", "Oshi", "Quen", "Rhe", "Suli", "Tzi", "Yoru"];
+const T2: [&str; 14] = ["ba", "da", "ghan", "ili", "ka", "lo", "mai", "ni", "qi", "ri", "sha", "ti", "wa", "zi"];
+const C1: [&str; 20] = ["Aman", "Bhel", "Cyr", "Dham", "Eno", "Fir", "Gno", "Hesh", "Isha", "Jov", "Khem", "Lum", "Myr", "Nam", "Ohm", "Pra", "Sho", "Thal", "Vash", "Zer"];
+const C2: [&str; 12] = ["anism", "arism", "ayism", "enism", "etism", "idism", "ielism", "oism", "onism", "orism", "umism", "urism"];
+
 fn unique(rng: &mut Rng, a: &[&str], b: &[&str], used: &mut dyn FnMut(&str) -> bool) -> String {
     let mut name = String::new();
     for _ in 0..60 {
@@ -24,4 +29,6 @@ fn unique(rng: &mut Rng, a: &[&str], b: &[&str], used: &mut dyn FnMut(&str) -> b
 }
 pub fn family(rng: &mut Rng, used: &mut dyn FnMut(&str) -> bool) -> String { unique(rng, &F1, &F2, used) }
 pub fn settlement(rng: &mut Rng, used: &mut dyn FnMut(&str) -> bool) -> String { unique(rng, &S1, &S2, used) }
+pub fn tongue(rng: &mut Rng, used: &mut dyn FnMut(&str) -> bool) -> String { unique(rng, &T1, &T2, used) }
+pub fn creed(rng: &mut Rng, used: &mut dyn FnMut(&str) -> bool) -> String { unique(rng, &C1, &C2, used) }
 pub fn nation(rng: &mut Rng, used: &mut dyn FnMut(&str) -> bool) -> String { unique(rng, &N1, &N2, used) }

@@ -12,14 +12,15 @@ impl Sim {
         let (x, y) = self.world.xy(start);
         let boat = crate::craft::sail(&self.settlements[from].best[crate::craft::BOAT].p);
         let g = Group {
-            alive: true, kind, from: from as u16, to, target: target as u32, tile: start as u32, path, mv: 0, sea, speed: boat.speed, safe: boat.safe, grade: self.settlements[from].grade, fx: x as f32, fy: y as f32,
+            alive: true, kind, from: from as u16, to, target: target as u32, tile: start as u32, path, mv: 0, sea, speed: boat.speed, safe: boat.safe, grade: self.settlements[from].grade,
+            seeds: self.settlements[from].seeds, germs: self.settlements[from].germs, purse: 0.0, stops: 0, since: self.tick, fx: x as f32, fy: y as f32,
             start_size: ids.len() as u32, members: ids.clone(), cargo, returning: false, relief: false, fighting: 0, defenders: 0, fallen: 0, cause,
         };
         // Reuse a slot only behind every live group, so "last" keeps meaning "newest".
         while self.groups.last().is_some_and(|g| !g.alive) { self.groups.pop(); }
         let slot = self.groups.len();
         self.groups.push(g);
-        let stays = matches!(kind, GroupKind::Caravan | GroupKind::Army);
+        let stays = kind.returns();
         for id in ids {
             let i = self.slot(id).expect("travellers are alive");
             self.leave_work(i);
@@ -60,7 +61,7 @@ impl Sim {
                 let risk = 0.0006 * off as f32 * (1.0 - gr.safe) * (1.0 - gr.safe);
                 if self.rng.chance(risk) { return self.sink(g); }
                 gr.mv += (pace as f32 * gr.speed) as u32;
-            } else { gr.mv += pace; }
+            } else { gr.mv += (pace as f32 * (1.0 + Sim::mounts(&gr.seeds))) as u32; }
             let mut there = true;
             while let Some(&next) = gr.path.last() {
                 let (x, y) = self.world.xy(gr.tile as usize);
@@ -77,7 +78,7 @@ impl Sim {
                 gr.mv -= cost;
                 gr.tile = next;
                 gr.path.pop();
-                self.world.wear[next as usize] += if gr.kind == GroupKind::Caravan { 0.9 } else { 0.4 };
+                self.world.wear[next as usize] += if matches!(gr.kind, GroupKind::Caravan | GroupKind::Merchant) { 0.9 } else { 0.4 };
             }
             if there {
                 let (x, y) = self.world.xy(gr.tile as usize);
@@ -120,9 +121,9 @@ impl Sim {
     }
 
     /// Everyone in the group becomes a member of settlement `s`.
-    fn settle_down(&mut self, g: usize, s: usize) {
+    pub(crate) fn settle_down(&mut self, g: usize, s: usize) {
         let ids = std::mem::take(&mut self.groups[g].members);
-        let stays = matches!(self.groups[g].kind, GroupKind::Caravan | GroupKind::Army);
+        let stays = self.groups[g].kind.returns();
         let (t, tile) = (self.tick, self.settlements[s].tile);
         for id in ids {
             let i = self.slot(id).unwrap();
@@ -161,7 +162,7 @@ impl Sim {
     }
 
     /// With no way on or back, the group joins the nearest settlement it can walk to, or starts one.
-    fn stranded(&mut self, g: usize) {
+    pub(crate) fn stranded(&mut self, g: usize) {
         let here = self.groups[g].tile as usize;
         let near = self.settlements.iter().filter(|s| s.alive && self.world.land[s.tile as usize] == self.world.land[here])
             .min_by(|a, b| self.world.dist(a.tile as usize, here).total_cmp(&self.world.dist(b.tile as usize, here))).map(|s| s.id as usize);
@@ -179,7 +180,8 @@ impl Sim {
                 }
                 let here = if self.world.walkable(here) { here } else { self.settlements[self.groups[g].from as usize].tile as usize };
                 let (cargo, cause) = (self.groups[g].cargo, self.groups[g].cause);
-                self.found(here, ids, cargo, None, cause);
+                let s = self.found(here, ids, cargo, None, cause);
+                self.bring_along(g, s);
                 self.disband(g);
             }
         }
@@ -200,22 +202,32 @@ impl Sim {
                 let grade = self.groups[g].grade;
                 let s = self.found(target, ids, cargo, parent, cause);
                 self.settlements[s].grade = grade;
+                self.bring_along(g, s);
                 if empty { self.log(What::Landfall, cause, target as u32, |e| { e.s = s as u16; e.s2 = from as u16; }); }
                 self.disband(g);
             }
             GroupKind::Migrants => {
                 if !self.settlements[to].alive { return self.stranded(g); }
-                self.carry_plague(g, to);
+                self.share_germs(g, to);
+                let (ids, from) = (self.groups[g].members.clone(), self.groups[g].from as usize);
+                self.meet(from, to);
+                if self.settlements[from].alive { self.mingle_abroad(&ids, from, to, 0.7); }
+                let seeds = self.groups[g].seeds;
+                self.swap_seeds(seeds, from, to);
                 self.settle_down(g, to);
             }
+            GroupKind::Merchant => self.merchant_arrives(g),
             GroupKind::Caravan => {
                 if gr.returning {
-                    self.carry_plague(g, from);
+                    self.share_germs(g, from);
+                    let seeds = self.groups[g].seeds;
+                    self.swap_seeds(seeds, to, from);
                     return self.settle_down(g, from);
                 }
                 if !self.settlements[to].alive { return self.send_home(g); }
-                self.carry_plague(g, to);
+                self.share_germs(g, to);
                 self.barter(g, from, to);
+                self.provision(g, to);
                 self.send_home(g);
             }
             GroupKind::Army => {
@@ -225,13 +237,13 @@ impl Sim {
         }
     }
 
-    fn carry_plague(&mut self, g: usize, to: usize) {
-        let ill = self.groups[g].members.iter().filter_map(|i| self.agent(*i)).any(|a| a.sick > 0.0);
-        if ill && self.cfg.disease {
-            let from = self.groups[g].from as usize;
-            let (cause, v) = (self.settlements[from].plague.or(self.settlements[from].wound.map(|w| w.0)), self.settlements[from].virulence.max(0.5));
-            self.outbreak(to, v, cause);
-        }
+    /// Settlers bring their herds, seed corn and those of their diseases that a small band can keep going.
+    fn bring_along(&mut self, g: usize, s: usize) {
+        let (seeds, germs) = (self.groups[g].seeds, self.groups[g].germs);
+        for k in 0..seeds.len() { self.settlements[s].seeds[k] = self.settlements[s].seeds[k].max(seeds[k] * 0.92); }
+        for k in 0..64 { if germs >> k & 1 == 1 && self.rng.chance(0.5) { self.settlements[s].germs |= 1 << k; } }
+        let from = self.groups[g].from as usize;
+        if self.settlements[from].alive { self.meet(from, s); }
     }
 
     /// Adds goods to a warehouse, blending the grades of tools and weapons.
@@ -245,7 +257,6 @@ impl Sim {
     }
 
     fn barter(&mut self, g: usize, from: usize, to: usize) {
-        let t = self.tick;
         let price = self.settlements[to].price;
         let mut value = 0.0;
         for k in 0..GOODS {
@@ -257,9 +268,7 @@ impl Sim {
         let relief = self.groups[g].relief;
         let key = Self::bond_key(from as u16, to as u16);
         let bond = self.bonds.entry(key).or_default();
-        let first = bond.trade == 0.0;
-        bond.trade += 1.0;
-        bond.value = (bond.value + if relief { 14.0 } else { 4.0 }).min(100.0);
+        bond.value = (bond.value + if relief { 12.0 } else { 1.5 }).min(100.0);
         let tile = self.settlements[to].tile;
         if relief {
             let cause = self.groups[g].cause;
@@ -280,15 +289,7 @@ impl Sim {
             self.settlements[to].gold -= coin;
             self.settlements[from].gold += coin;
         }
-        if first { self.log(What::TradeOpened, None, tile, |e| { e.s = from as u16; e.s2 = to as u16; }); }
-        for id in self.groups[g].members.clone() {
-            if let Some(i) = self.slot(id) {
-                self.swap_ways(i, to);
-                self.agents[i].wealth += 6.0;
-                self.agents[i].skill[Action::Socialize as usize] = (self.agents[i].skill[Action::Socialize as usize] + 0.05).min(1.0);
-                if first { self.agents[i].tell(t, Life::Trade, to as u32); }
-            }
-        }
+        self.visit(g, from, to, 1.0, 1.0);
     }
 }
 
